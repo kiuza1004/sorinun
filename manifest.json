@@ -1,0 +1,11 @@
+{
+  "name": "소리눈 (SoriNun) - 시각장애인 음성 장면 안내",
+  "short_name": "소리눈",
+  "description": "스마트폰 카메라로 비추는 장면을 간략하고 명확한 한국어 음성으로 설명해 주는 시각 보조 웹앱",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "ko"
+}

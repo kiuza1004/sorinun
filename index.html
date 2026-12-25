@@ -1,0 +1,2701 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="description" content="시각장애인을 위한 모바일 음성 장면 안내 보조 도구 소리눈(SoriNun)">
+  <title>소리눈 (SoriNun) - 음성 장면 안내</title>
+  <link rel="manifest" href="./manifest.json">
+
+  <!-- 하위 호환성이 검증된 안정 버전 TensorFlow.js & COCO-SSD (CDN 로드 실패 시 내장 오프라인 분석으로 자동 전환) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <style>
+    :root {
+      --bg-black: #000000;
+      --surface-dark: #121212;
+      --surface-card: #1b1b1b;
+      --accent-yellow: #ffe600;
+      --accent-yellow-dim: #cbb600;
+      --text-white: #ffffff;
+      --text-muted: #e0e0e0;
+      --danger-red: #ff4d4d;
+      --success-green: #4dff88;
+      --border-strong: 2px solid #ffe600;
+      --border-white: 2px solid #ffffff;
+      --touch-min: 64px;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: rgba(255, 230, 0, 0.35);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background-color: var(--bg-black);
+      color: var(--text-white);
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+      line-height: 1.45;
+      overflow-x: hidden;
+    }
+
+    button, select, input {
+      font-family: inherit;
+    }
+
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible {
+      outline: 4px solid var(--accent-yellow);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* 첫 화면: 전체 화면 카메라 + 상/하단 고대비 컨트롤 */
+    .app-viewport {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-black);
+      overflow: hidden;
+    }
+
+    /* 풀스크린 카메라/이미지 레이어 */
+    .media-stage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background-color: var(--bg-black);
+      z-index: 1;
+      overflow: hidden;
+    }
+
+    #cameraVideo,
+    #uploadedImage,
+    #overlayCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    #uploadedImage {
+      object-fit: contain;
+      background-color: var(--bg-black);
+      display: none;
+    }
+
+    #overlayCanvas {
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    /* 가독성 확보를 위한 상/하단 어두운 그라데이션 */
+    .media-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      background: linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0.84) 0%,
+        rgba(0, 0, 0, 0.18) 22%,
+        rgba(0, 0, 0, 0.25) 55%,
+        rgba(0, 0, 0, 0.94) 84%,
+        rgba(0, 0, 0, 0.98) 100%
+      );
+    }
+
+    /* 상단 헤더 바 */
+    .top-bar {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: calc(10px + var(--safe-top)) 12px 10px;
+      background-color: rgba(0, 0, 0, 0.82);
+      border-bottom: 2px solid rgba(255, 230, 0, 0.45);
+    }
+
+    .brand-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1.45rem;
+      font-weight: 900;
+      color: var(--accent-yellow);
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-white);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: var(--accent-yellow);
+      flex-shrink: 0;
+    }
+
+    .status-dot.ready {
+      background-color: var(--success-green);
+    }
+
+    .status-dot.error {
+      background-color: var(--danger-red);
+    }
+
+    .top-actions {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn-top {
+      min-width: var(--touch-min);
+      min-height: var(--touch-min);
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      border: var(--border-strong);
+      background-color: var(--bg-black);
+      color: var(--accent-yellow);
+      font-size: 1rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+
+    .btn-top:active {
+      background-color: var(--accent-yellow);
+      color: var(--bg-black);
+    }
+
+    /* 중앙 초대형 탭 영역 */
+    .tap-stage-wrapper {
+      position: relative;
+      z-index: 10;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 12px;
+      min-height: 240px;
+    }
+
+    .tap-capture-btn {
+      position: relative;
+      flex: 1 1 auto;
+      width: 100%;
+      min-height: 150px;
+      border: 3px dashed rgba(255, 230, 0, 0.72);
+      border-radius: var(--radius-lg);
+      background-color: rgba(0, 0, 0, 0.16);
+      color: var(--accent-yellow);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      text-align: center;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .tap-capture-btn:active,
+    .tap-capture-btn.analyzing {
+      background-color: rgba(255, 230, 0, 0.22);
+      border-style: solid;
+      border-color: var(--accent-yellow);
+    }
+
+    .tap-hint-badge {
+      display: inline-block;
+      padding: 12px 18px;
+      border-radius: 999px;
+      background-color: rgba(0, 0, 0, 0.84);
+      border: 2px solid var(--accent-yellow);
+      color: var(--accent-yellow);
+      font-size: 1.15rem;
+      font-weight: 900;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.7);
+    }
+
+    .tap-sub-hint {
+      margin-top: 8px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background-color: rgba(0, 0, 0, 0.76);
+      color: var(--text-white);
+      font-size: 0.95rem;
+      font-weight: 700;
+    }
+
+    /* 카메라 오류 / 업로드 대체 패널 */
+    .camera-fallback {
+      display: none;
+      margin-top: 10px;
+      padding: 16px;
+      border-radius: var(--radius-lg);
+      background-color: rgba(0, 0, 0, 0.94);
+      border: 3px solid var(--danger-red);
+      text-align: center;
+    }
+
+    .camera-fallback.visible {
+      display: block;
+    }
+
+    .camera-fallback p {
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--text-white);
+    }
+
+    .fallback-btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    /* 이미지 모드 전환 배너 */
+    .image-mode-bar {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      background-color: rgba(0, 0, 0, 0.9);
+      border: 2px solid var(--accent-yellow);
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .image-mode-bar.visible {
+      display: flex;
+    }
+
+    .image-mode-bar span {
+      font-size: 0.95rem;
+      font-weight: 800;
+      color: var(--accent-yellow);
+    }
+
+    .btn-return-cam {
+      min-height: var(--touch-min);
+      min-width: var(--touch-min);
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 2px solid var(--text-white);
+      background-color: var(--surface-card);
+      color: var(--text-white);
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    /* 현재 음성 안내 텍스트 카드 + 안전 유의사항 */
+    .caption-card {
+      margin-top: 10px;
+      padding: 14px 16px;
+      border-radius: var(--radius-lg);
+      background-color: rgba(0, 0, 0, 0.92);
+      border: 3px solid var(--accent-yellow);
+    }
+
+    .caption-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .caption-label {
+      font-size: 0.9rem;
+      font-weight: 800;
+      color: var(--accent-yellow);
+    }
+
+    .caption-mode-tag {
+      font-size: 0.85rem;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background-color: var(--accent-yellow);
+      color: var(--bg-black);
+    }
+
+    .caption-text {
+      margin: 0;
+      font-size: 1.32rem;
+      font-weight: 900;
+      color: var(--text-white);
+      word-break: keep-all;
+      min-height: 2.8em;
+    }
+
+    .safety-notice {
+      margin: 10px 0 0;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.35);
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--accent-yellow);
+      line-height: 1.35;
+    }
+
+    /* 하단 컨트롤 독 (모든 버튼 최소 64px) */
+    .control-dock {
+      position: relative;
+      z-index: 10;
+      background-color: var(--bg-black);
+      border-top: 3px solid var(--accent-yellow);
+      padding: 10px 12px calc(12px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .control-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .control-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .btn-control {
+      min-height: var(--touch-min);
+      min-width: var(--touch-min);
+      padding: 10px 10px;
+      border-radius: var(--radius-md);
+      border: 2px solid var(--text-white);
+      background-color: var(--surface-card);
+      color: var(--text-white);
+      font-size: 1rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      line-height: 1.2;
+      gap: 3px;
+    }
+
+    .btn-control .btn-sub {
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--accent-yellow);
+    }
+
+    .btn-control.primary {
+      border-color: var(--accent-yellow);
+      color: var(--accent-yellow);
+      background-color: #161400;
+    }
+
+    .btn-control.active {
+      background-color: var(--accent-yellow);
+      color: var(--bg-black);
+      border-color: var(--accent-yellow);
+    }
+
+    .btn-control.active .btn-sub {
+      color: var(--bg-black);
+    }
+
+    .btn-control.danger {
+      border-color: var(--danger-red);
+      color: #ff9999;
+      background-color: #210707;
+    }
+
+    .btn-control:active {
+      transform: scale(0.98);
+      opacity: 0.9;
+    }
+
+    /* 최근 안내 기록 섹션 (5개 카드) */
+    .history-section {
+      position: relative;
+      z-index: 10;
+      background-color: var(--bg-black);
+      border-top: 3px solid var(--text-white);
+      padding: 18px 14px calc(28px + var(--safe-bottom));
+    }
+
+    .history-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .history-title {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 900;
+      color: var(--accent-yellow);
+    }
+
+    .btn-clear-history {
+      min-height: var(--touch-min);
+      min-width: 96px;
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      border: 2px solid var(--text-white);
+      background-color: var(--surface-card);
+      color: var(--text-white);
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .history-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .history-empty {
+      padding: 20px 16px;
+      border-radius: var(--radius-md);
+      border: 2px dashed rgba(255, 255, 255, 0.45);
+      color: var(--text-muted);
+      font-size: 1rem;
+      font-weight: 700;
+      text-align: center;
+    }
+
+    .history-card-btn {
+      width: 100%;
+      min-height: 76px;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      border: 2px solid var(--accent-yellow);
+      background-color: var(--surface-card);
+      color: var(--text-white);
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .history-card-btn:active {
+      background-color: var(--accent-yellow);
+      color: var(--bg-black);
+    }
+
+    .history-card-btn:active .history-meta {
+      color: var(--bg-black);
+    }
+
+    .history-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      font-weight: 800;
+      color: var(--accent-yellow);
+    }
+
+    .history-desc {
+      font-size: 1.12rem;
+      font-weight: 800;
+      line-height: 1.4;
+      word-break: keep-all;
+    }
+
+    /* 설정 모달 */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background-color: rgba(0, 0, 0, 0.9);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-panel {
+      width: 100%;
+      max-width: 560px;
+      max-height: 90dvh;
+      overflow-y: auto;
+      background-color: var(--surface-dark);
+      border: 3px solid var(--accent-yellow);
+      border-radius: var(--radius-lg);
+      padding: 18px 16px calc(18px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 2px solid rgba(255, 230, 0, 0.4);
+      padding-bottom: 12px;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 900;
+      color: var(--accent-yellow);
+    }
+
+    .btn-close-modal {
+      min-width: var(--touch-min);
+      min-height: var(--touch-min);
+      padding: 8px 16px;
+      border-radius: var(--radius-md);
+      border: 2px solid var(--accent-yellow);
+      background-color: var(--bg-black);
+      color: var(--accent-yellow);
+      font-size: 1.05rem;
+      font-weight: 900;
+      cursor: pointer;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .field-label {
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: var(--accent-yellow);
+    }
+
+    .field-help {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .mode-switch-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .input-text,
+    .input-select {
+      width: 100%;
+      min-height: var(--touch-min);
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 2px solid var(--text-white);
+      background-color: var(--bg-black);
+      color: var(--text-white);
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .speed-control-row {
+      display: grid;
+      grid-template-columns: var(--touch-min) 1fr var(--touch-min);
+      gap: 10px;
+      align-items: center;
+    }
+
+    .speed-value-box {
+      min-height: var(--touch-min);
+      border-radius: var(--radius-md);
+      border: 2px solid var(--accent-yellow);
+      background-color: var(--bg-black);
+      color: var(--accent-yellow);
+      font-size: 1.25rem;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 768px) {
+      .modal-backdrop {
+        align-items: center;
+      }
+      .control-dock,
+      .history-section {
+        max-width: 760px;
+        width: 100%;
+        margin-left: auto;
+        margin-right: auto;
+      }
+      .tap-stage-wrapper {
+        max-width: 760px;
+        width: 100%;
+        margin-left: auto;
+        margin-right: auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-viewport">
+    <!-- 전체 화면 카메라 및 업로드 이미지 배경 -->
+    <div class="media-stage" aria-hidden="true">
+      <video id="cameraVideo" autoplay playsinline muted></video>
+      <img id="uploadedImage" alt="업로드된 테스트 이미지">
+      <canvas id="overlayCanvas"></canvas>
+      <div class="media-scrim"></div>
+    </div>
+
+    <!-- 상단 바 -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <h1 class="brand-title">소리눈</h1>
+        <div class="status-pill" id="engineStatusPill">
+          <span class="status-dot" id="engineStatusDot" aria-hidden="true"></span>
+          <span id="engineStatusText">기본 분석 준비 중...</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button
+          type="button"
+          class="btn-top"
+          id="btnScrollHistory"
+          aria-label="최근 안내 기록 5개 보기"
+        >
+          <span>기록</span>
+        </button>
+        <button
+          type="button"
+          class="btn-top"
+          id="btnOpenSettings"
+          aria-label="설정 열기, AI 상세 설명 및 음성 속도 조절"
+        >
+          <span>설정</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 중앙 초대형 탭 영역 + 현재 안내 문구 -->
+    <main class="tap-stage-wrapper">
+      <button
+        type="button"
+        class="tap-capture-btn"
+        id="btnTapAnalyze"
+        aria-label="화면 아무 곳이나 한 번 크게 탭하여 현재 장면 즉시 음성 설명 듣기"
+      >
+        <span class="tap-hint-badge" id="tapHintBadge">화면을 탭하여 설명 듣기</span>
+        <span class="tap-sub-hint" id="tapSubHint">한 번 누르면 눈앞의 장면을 읽어 드립니다</span>
+      </button>
+
+      <!-- 이미지 테스트 중 카메라 복귀 바 -->
+      <div class="image-mode-bar" id="imageModeBar">
+        <span>업로드 이미지 테스트 모드</span>
+        <button
+          type="button"
+          class="btn-return-cam"
+          id="btnReturnCamera"
+          aria-label="실시간 카메라 화면으로 돌아가기"
+        >
+          카메라로 복귀
+        </button>
+      </div>
+
+      <!-- 카메라 오류/권한 거부 시 대체 안내 -->
+      <section class="camera-fallback" id="cameraFallback" aria-live="polite">
+        <p id="cameraFallbackMsg">카메라를 사용할 수 없습니다. 이미지 업로드로 테스트해 보세요.</p>
+        <div class="fallback-btn-row">
+          <button
+            type="button"
+            class="btn-control primary"
+            id="btnFallbackUpload"
+            aria-label="사진 파일 업로드로 장면 분석 테스트"
+          >
+            이미지 업로드 테스트
+          </button>
+          <button
+            type="button"
+            class="btn-control"
+            id="btnRetryCamera"
+            aria-label="카메라 권한 및 연결 다시 시도"
+          >
+            카메라 다시 시도
+          </button>
+        </div>
+      </section>
+
+      <!-- 현재 설명 표시 카드 + 안전 유의사항 -->
+      <section class="caption-card" aria-label="현재 장면 안내">
+        <div class="caption-header">
+          <span class="caption-label">음성 안내 내용</span>
+          <span class="caption-mode-tag" id="captionModeTag">기본 분석</span>
+        </div>
+        <p class="caption-text" id="captionText" aria-live="polite" aria-atomic="true">
+          소리눈이 준비되었습니다. 화면을 크게 한 번 탭하면 눈앞의 장면을 설명해 드립니다.
+        </p>
+        <p class="safety-notice">
+          ※ 소리눈은 생활 보조 도구이며, 보행·도로 안전의 절대적 수단이 아닙니다. 이동 시 반드시 흰지팡이 등 안전 수단과 함께 주의하세요.
+        </p>
+      </section>
+    </main>
+
+    <!-- 하단 초대형 컨트롤 독 -->
+    <nav class="control-dock" aria-label="소리눈 주요 제어 버튼">
+      <div class="control-grid-2">
+        <button
+          type="button"
+          class="btn-control primary"
+          id="btnAutoToggle"
+          aria-pressed="false"
+          aria-label="자동 안내 켜기 또는 끄기. 현재 꺼짐"
+        >
+          <span id="autoToggleTitle">자동 안내: 꺼짐</span>
+          <span class="btn-sub" id="autoToggleSub">장면이 바뀔 때만 읽기</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-control"
+          id="btnIntervalCycle"
+          aria-label="자동 안내 간격 변경. 현재 5초"
+        >
+          <span id="intervalLabel">간격: 5초</span>
+          <span class="btn-sub">3초 / 5초 / 10초 전환</span>
+        </button>
+      </div>
+
+      <div class="control-grid-3">
+        <button
+          type="button"
+          class="btn-control"
+          id="btnReplay"
+          aria-label="방금 설명 다시 듣기"
+        >
+          <span>다시 듣기</span>
+          <span class="btn-sub">최근 설명</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-control danger"
+          id="btnStopPause"
+          aria-label="음성 일시정지 또는 중지"
+        >
+          <span id="stopPauseTitle">음성 중지</span>
+          <span class="btn-sub" id="stopPauseSub">일시정지·중단</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-control"
+          id="btnSpeedQuick"
+          aria-label="음성 속도 변경. 현재 1.0배속"
+        >
+          <span id="speedQuickLabel">속도 1.0x</span>
+          <span class="btn-sub">0.8x~1.5x</span>
+        </button>
+      </div>
+
+      <div class="control-grid-2">
+        <button
+          type="button"
+          class="btn-control"
+          id="btnUploadImage"
+          aria-label="이미지 업로드로 장면 분석 테스트하기"
+        >
+          <span>이미지 업로드로 테스트</span>
+          <span class="btn-sub">PC·권한 거부 시 사용</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-control primary"
+          id="btnModeQuick"
+          aria-label="분석 모드 전환. 현재 기본 모드"
+        >
+          <span id="modeQuickTitle">모드: 기본 분석</span>
+          <span class="btn-sub" id="modeQuickSub">무료 기기 내 인식</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- 숨김 파일 선택 입력 -->
+  <input
+    type="file"
+    id="imageUploadInput"
+    accept="image/*"
+    class="sr-only"
+    aria-label="분석할 이미지 파일 선택"
+  >
+
+  <!-- 최근 안내 기록 5개 -->
+  <section class="history-section" id="historySection" aria-labelledby="historyHeading">
+    <div class="history-header">
+      <h2 class="history-title" id="historyHeading">최근 안내 기록 (최대 5개)</h2>
+      <button
+        type="button"
+        class="btn-clear-history"
+        id="btnClearHistory"
+        aria-label="최근 안내 기록 모두 지우기"
+      >
+        기록 비우기
+      </button>
+    </div>
+    <ul class="history-list" id="historyList" aria-label="최근 읽어 준 설명 목록"></ul>
+  </section>
+
+  <!-- 설정 모달 -->
+  <div
+    class="modal-backdrop"
+    id="settingsModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="settingsModalTitle"
+  >
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 class="modal-title" id="settingsModalTitle">소리눈 설정</h2>
+        <button
+          type="button"
+          class="btn-close-modal"
+          id="btnCloseSettings"
+          aria-label="설정 창 닫기"
+        >
+          닫기
+        </button>
+      </div>
+
+      <!-- 장면 분석 모드 선택 -->
+      <div class="field-group">
+        <span class="field-label">장면 분석 모드</span>
+        <div class="mode-switch-row">
+          <button
+            type="button"
+            class="btn-control"
+            id="btnSelectBasicMode"
+            aria-pressed="true"
+            aria-label="기본 모드 선택. API 키 없이 무료 객체 인식"
+          >
+            <span>기본 모드</span>
+            <span class="btn-sub">무료 · API 키 불필요</span>
+          </button>
+          <button
+            type="button"
+            class="btn-control"
+            id="btnSelectAiMode"
+            aria-pressed="false"
+            aria-label="AI 상세 설명 모드 선택. Gemini API 키 필요"
+          >
+            <span>AI 상세 설명</span>
+            <span class="btn-sub">Gemini 키 연결</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Gemini API 키 입력 -->
+      <div class="field-group">
+        <label class="field-label" for="geminiKeyInput">Gemini API 키 (선택)</label>
+        <input
+          type="password"
+          id="geminiKeyInput"
+          class="input-text"
+          placeholder="AIza... 형태의 API 키 입력"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Google Gemini API 키 입력란"
+        >
+        <p class="field-help">
+          API 키는 외부 서버가 아닌 이 브라우저(localStorage)에만 저장됩니다. 무료 사용량을 초과하면 Google 요금 정책에 따라 비용이 발생할 수 있습니다.
+        </p>
+      </div>
+
+      <!-- Gemini 모델 선택 -->
+      <div class="field-group">
+        <label class="field-label" for="geminiModelSelect">Gemini 모델 선택</label>
+        <select id="geminiModelSelect" class="input-select" aria-label="사용할 Gemini 모델 선택">
+          <option value="gemini-2.5-flash">gemini-2.5-flash (빠름 · 권장)</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash (안정 · 호환)</option>
+          <option value="gemini-1.5-flash">gemini-1.5-flash (구버전 호환)</option>
+        </select>
+      </div>
+
+      <!-- 음성 속도 조절 -->
+      <div class="field-group">
+        <span class="field-label">음성 속도 (0.8x ~ 1.5x)</span>
+        <div class="speed-control-row">
+          <button
+            type="button"
+            class="btn-control"
+            id="btnSpeedDown"
+            aria-label="음성 속도 0.1배 느리게"
+          >
+            -
+          </button>
+          <div class="speed-value-box" id="modalSpeedDisplay" aria-live="polite">1.0x</div>
+          <button
+            type="button"
+            class="btn-control"
+            id="btnSpeedUp"
+            aria-label="음성 속도 0.1배 빠르게"
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-action-row">
+        <button
+          type="button"
+          class="btn-control primary"
+          id="btnSaveSettings"
+          aria-label="설정 저장하고 닫기"
+        >
+          저장하기
+        </button>
+        <button
+          type="button"
+          class="btn-control danger"
+          id="btnDeleteApiKey"
+          aria-label="저장된 Gemini API 키 삭제"
+        >
+          API 키 삭제
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 분석용 오프스크린 캔버스 -->
+  <canvas id="captureCanvas" class="sr-only" aria-hidden="true"></canvas>
+  <canvas id="diffCanvas" class="sr-only" width="32" height="24" aria-hidden="true"></canvas>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* =========================================================
+         상수 및 COCO-SSD 80개 클래스 한국어 매핑
+         ========================================================= */
+      var STORAGE_KEYS = {
+        API_KEY: 'sorinun_gemini_api_key',
+        MODEL: 'sorinun_gemini_model',
+        MODE: 'sorinun_analysis_mode',
+        SPEECH_RATE: 'sorinun_speech_rate',
+        INTERVAL_SEC: 'sorinun_auto_interval',
+        HISTORY: 'sorinun_history_v1'
+      };
+
+      var MAX_HISTORY = 5;
+      var INTERVAL_OPTIONS = [3, 5, 10];
+      var SPEED_STEPS = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
+
+      var COCO_KO_MAP = {
+        'person': { name: '사람', unit: '명' },
+        'bicycle': { name: '자전거', unit: '대' },
+        'car': { name: '자동차', unit: '대' },
+        'motorcycle': { name: '오토바이', unit: '대' },
+        'airplane': { name: '비행기', unit: '대' },
+        'bus': { name: '버스', unit: '대' },
+        'train': { name: '기차', unit: '대' },
+        'truck': { name: '트럭', unit: '대' },
+        'boat': { name: '배', unit: '척' },
+        'traffic light': { name: '신호등', unit: '개' },
+        'fire hydrant': { name: '소화전', unit: '개' },
+        'stop sign': { name: '정지 표지판', unit: '개' },
+        'parking meter': { name: '주차 미터기', unit: '대' },
+        'bench': { name: '벤치', unit: '개' },
+        'bird': { name: '새', unit: '마리' },
+        'cat': { name: '고양이', unit: '마리' },
+        'dog': { name: '강아지', unit: '마리' },
+        'horse': { name: '말', unit: '마리' },
+        'sheep': { name: '양', unit: '마리' },
+        'cow': { name: '소', unit: '마리' },
+        'elephant': { name: '코끼리', unit: '마리' },
+        'bear': { name: '곰', unit: '마리' },
+        'zebra': { name: '얼룩말', unit: '마리' },
+        'giraffe': { name: '기린', unit: '마리' },
+        'backpack': { name: '배낭', unit: '개' },
+        'umbrella': { name: '우산', unit: '개' },
+        'handbag': { name: '가방', unit: '개' },
+        'tie': { name: '넥타이', unit: '개' },
+        'suitcase': { name: '여행 가방', unit: '개' },
+        'frisbee': { name: '원반', unit: '개' },
+        'skis': { name: '스키', unit: '개' },
+        'snowboard': { name: '스노보드', unit: '개' },
+        'sports ball': { name: '공', unit: '개' },
+        'kite': { name: '연', unit: '개' },
+        'baseball bat': { name: '야구 방망이', unit: '개' },
+        'baseball glove': { name: '야구 글러브', unit: '개' },
+        'skateboard': { name: '스케이트보드', unit: '개' },
+        'surfboard': { name: '서핑보드', unit: '개' },
+        'tennis racket': { name: '라켓', unit: '개' },
+        'bottle': { name: '병', unit: '개' },
+        'wine glass': { name: '유리잔', unit: '개' },
+        'cup': { name: '컵', unit: '개' },
+        'fork': { name: '포크', unit: '개' },
+        'knife': { name: '칼', unit: '개' },
+        'spoon': { name: '숟가락', unit: '개' },
+        'bowl': { name: '그릇', unit: '개' },
+        'banana': { name: '바나나', unit: '개' },
+        'apple': { name: '사과', unit: '개' },
+        'sandwich': { name: '샌드위치', unit: '개' },
+        'orange': { name: '오렌지', unit: '개' },
+        'broccoli': { name: '브로콜리', unit: '개' },
+        'carrot': { name: '당근', unit: '개' },
+        'hot dog': { name: '핫도그', unit: '개' },
+        'pizza': { name: '피자', unit: '판' },
+        'donut': { name: '도넛', unit: '개' },
+        'cake': { name: '케이크', unit: '개' },
+        'chair': { name: '의자', unit: '개' },
+        'couch': { name: '소파', unit: '개' },
+        'potted plant': { name: '화분', unit: '개' },
+        'bed': { name: '침대', unit: '개' },
+        'dining table': { name: '식탁', unit: '개' },
+        'toilet': { name: '변기', unit: '개' },
+        'tv': { name: '텔레비전', unit: '대' },
+        'laptop': { name: '노트북', unit: '대' },
+        'mouse': { name: '마우스', unit: '개' },
+        'remote': { name: '리모컨', unit: '개' },
+        'keyboard': { name: '키보드', unit: '개' },
+        'cell phone': { name: '휴대폰', unit: '대' },
+        'microwave': { name: '전자레인지', unit: '대' },
+        'oven': { name: '오븐', unit: '대' },
+        'toaster': { name: '토스터', unit: '대' },
+        'sink': { name: '세면대', unit: '개' },
+        'refrigerator': { name: '냉장고', unit: '대' },
+        'book': { name: '책', unit: '권' },
+        'clock': { name: '시계', unit: '개' },
+        'vase': { name: '꽃병', unit: '개' },
+        'scissors': { name: '가위', unit: '개' },
+        'teddy bear': { name: '곰인형', unit: '개' },
+        'hair drier': { name: '드라이기', unit: '대' },
+        'toothbrush': { name: '칫솔', unit: '개' }
+      };
+
+      /* =========================================================
+         상태 관리
+         ========================================================= */
+      var state = {
+        mode: 'basic', // 'basic' | 'ai'
+        apiKey: '',
+        geminiModel: 'gemini-2.5-flash',
+        speechRate: 1.0,
+        intervalSec: 5,
+        autoEnabled: false,
+        autoTimerId: null,
+        isAnalyzing: false,
+        sourceType: 'camera', // 'camera' | 'image'
+        cameraReady: false,
+        cameraStream: null,
+        cocoModel: null,
+        cocoLoading: false,
+        cocoFailed: false,
+        lastDescription: '',
+        lastSpokenText: '',
+        lastAutoSignature: '',
+        lastAutoFrameLuma: null,
+        isSpeaking: false,
+        isSpeechStopped: false,
+        speechUnlocked: false,
+        draftMode: 'basic',
+        koreanVoice: null,
+        speechTimerId: null,
+        history: []
+      };
+
+      /* =========================================================
+         DOM 요소 참조
+         ========================================================= */
+      var dom = {
+        video: document.getElementById('cameraVideo'),
+        uploadedImage: document.getElementById('uploadedImage'),
+        overlayCanvas: document.getElementById('overlayCanvas'),
+        captureCanvas: document.getElementById('captureCanvas'),
+        diffCanvas: document.getElementById('diffCanvas'),
+
+        engineStatusDot: document.getElementById('engineStatusDot'),
+        engineStatusText: document.getElementById('engineStatusText'),
+        btnScrollHistory: document.getElementById('btnScrollHistory'),
+        btnOpenSettings: document.getElementById('btnOpenSettings'),
+
+        btnTapAnalyze: document.getElementById('btnTapAnalyze'),
+        tapHintBadge: document.getElementById('tapHintBadge'),
+        tapSubHint: document.getElementById('tapSubHint'),
+        imageModeBar: document.getElementById('imageModeBar'),
+        btnReturnCamera: document.getElementById('btnReturnCamera'),
+
+        cameraFallback: document.getElementById('cameraFallback'),
+        cameraFallbackMsg: document.getElementById('cameraFallbackMsg'),
+        btnFallbackUpload: document.getElementById('btnFallbackUpload'),
+        btnRetryCamera: document.getElementById('btnRetryCamera'),
+
+        captionModeTag: document.getElementById('captionModeTag'),
+        captionText: document.getElementById('captionText'),
+
+        btnAutoToggle: document.getElementById('btnAutoToggle'),
+        autoToggleTitle: document.getElementById('autoToggleTitle'),
+        autoToggleSub: document.getElementById('autoToggleSub'),
+        btnIntervalCycle: document.getElementById('btnIntervalCycle'),
+        intervalLabel: document.getElementById('intervalLabel'),
+
+        btnReplay: document.getElementById('btnReplay'),
+        btnStopPause: document.getElementById('btnStopPause'),
+        stopPauseTitle: document.getElementById('stopPauseTitle'),
+        stopPauseSub: document.getElementById('stopPauseSub'),
+        btnSpeedQuick: document.getElementById('btnSpeedQuick'),
+        speedQuickLabel: document.getElementById('speedQuickLabel'),
+
+        btnUploadImage: document.getElementById('btnUploadImage'),
+        imageUploadInput: document.getElementById('imageUploadInput'),
+        btnModeQuick: document.getElementById('btnModeQuick'),
+        modeQuickTitle: document.getElementById('modeQuickTitle'),
+        modeQuickSub: document.getElementById('modeQuickSub'),
+
+        historySection: document.getElementById('historySection'),
+        historyList: document.getElementById('historyList'),
+        btnClearHistory: document.getElementById('btnClearHistory'),
+
+        settingsModal: document.getElementById('settingsModal'),
+        btnCloseSettings: document.getElementById('btnCloseSettings'),
+        btnSelectBasicMode: document.getElementById('btnSelectBasicMode'),
+        btnSelectAiMode: document.getElementById('btnSelectAiMode'),
+        geminiKeyInput: document.getElementById('geminiKeyInput'),
+        geminiModelSelect: document.getElementById('geminiModelSelect'),
+        btnSpeedDown: document.getElementById('btnSpeedDown'),
+        btnSpeedUp: document.getElementById('btnSpeedUp'),
+        modalSpeedDisplay: document.getElementById('modalSpeedDisplay'),
+        btnSaveSettings: document.getElementById('btnSaveSettings'),
+        btnDeleteApiKey: document.getElementById('btnDeleteApiKey')
+      };
+
+      /* =========================================================
+         진동 피드백 및 유틸리티
+         ========================================================= */
+      function vibrate(pattern) {
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(pattern);
+          }
+        } catch (e) {
+          // 진동 미지원 환경 무시
+        }
+      }
+
+      function safeGetStorage(key, fallback) {
+        try {
+          var val = window.localStorage.getItem(key);
+          return val !== null ? val : fallback;
+        } catch (e) {
+          return fallback;
+        }
+      }
+
+      function safeSetStorage(key, value) {
+        try {
+          window.localStorage.setItem(key, value);
+        } catch (e) {
+          // 프라이빗 브라우징 등 저장 불가 환경 무시
+        }
+      }
+
+      function safeRemoveStorage(key) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch (e) {
+          // 무시
+        }
+      }
+
+      function hasBatchim(koreanWord) {
+        if (!koreanWord) return false;
+        var lastChar = koreanWord.charCodeAt(koreanWord.length - 1);
+        if (lastChar < 0xac00 || lastChar > 0xd7a3) return false;
+        return (lastChar - 0xac00) % 28 !== 0;
+      }
+
+      function particleIGa(word) {
+        return hasBatchim(word) ? '이' : '가';
+      }
+
+      function formatTimeNow() {
+        var now = new Date();
+        var hh = String(now.getHours()).padStart(2, '0');
+        var mm = String(now.getMinutes()).padStart(2, '0');
+        var ss = String(now.getSeconds()).padStart(2, '0');
+        return hh + ':' + mm + ':' + ss;
+      }
+
+      function updateEngineStatus(text, statusType) {
+        dom.engineStatusText.textContent = text;
+        dom.engineStatusDot.className = 'status-dot' + (statusType ? ' ' + statusType : '');
+      }
+
+      function setCaption(text, modeLabel) {
+        dom.captionText.textContent = text;
+        if (modeLabel) {
+          dom.captionModeTag.textContent = modeLabel;
+        }
+      }
+
+      /* =========================================================
+         음성 출력(TTS - Web Speech API ko-KR)
+         ========================================================= */
+      function loadKoreanVoice() {
+        if (!('speechSynthesis' in window)) return;
+        try {
+          var voices = window.speechSynthesis.getVoices();
+          if (!voices || voices.length === 0) return;
+
+          var koVoices = voices.filter(function (v) {
+            return v.lang && v.lang.toLowerCase().indexOf('ko') === 0;
+          });
+
+          if (koVoices.length > 0) {
+            var preferred = koVoices.find(function (v) {
+              return v.lang.toLowerCase() === 'ko-kr' && v.localService;
+            }) || koVoices.find(function (v) {
+              return v.lang.toLowerCase() === 'ko-kr';
+            }) || koVoices[0];
+
+            state.koreanVoice = preferred;
+          }
+        } catch (e) {
+          // 음성 목록 조회 실패 시 기본 음성 사용
+        }
+      }
+
+      function updateStopPauseButtonUI() {
+        if (state.isSpeaking) {
+          dom.stopPauseTitle.textContent = '음성 중지';
+          dom.stopPauseSub.textContent = '누르면 즉시 멈춤';
+          dom.btnStopPause.setAttribute('aria-label', '현재 재생 중인 음성 즉시 중지');
+        } else if (state.isSpeechStopped && state.lastSpokenText) {
+          dom.stopPauseTitle.textContent = '이어 듣기';
+          dom.stopPauseSub.textContent = '중지된 설명 재생';
+          dom.btnStopPause.setAttribute('aria-label', '중지된 음성 설명 다시 재생');
+        } else {
+          dom.stopPauseTitle.textContent = '음성 중지';
+          dom.stopPauseSub.textContent = '일시정지·중단';
+          dom.btnStopPause.setAttribute('aria-label', '음성 일시정지 또는 중지');
+        }
+      }
+
+      function unlockSpeech() {
+        if (state.speechUnlocked || !('speechSynthesis' in window)) return;
+        try {
+          var silentUtter = new SpeechSynthesisUtterance('');
+          silentUtter.volume = 0;
+          silentUtter.lang = 'ko-KR';
+          window.speechSynthesis.speak(silentUtter);
+          state.speechUnlocked = true;
+        } catch (e) {
+          // 무시
+        }
+      }
+
+      function stopSpeech(markStopped) {
+        if (state.speechTimerId) {
+          clearTimeout(state.speechTimerId);
+          state.speechTimerId = null;
+        }
+        state.isSpeaking = false;
+        state.isSpeechStopped = Boolean(markStopped);
+
+        if ('speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch (e) {
+            // 무시
+          }
+        }
+        updateStopPauseButtonUI();
+      }
+
+      function speak(text, options) {
+        options = options || {};
+        var cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!cleanText) return;
+
+        if (!options.isSystemNotice) {
+          state.lastSpokenText = cleanText;
+        }
+
+        // 새 안내가 시작되면 이전 음성은 즉시 중단
+        stopSpeech(false);
+
+        if (!('speechSynthesis' in window)) {
+          return;
+        }
+
+        // Android Chrome 및 iOS Safari에서 cancel 직후 speak 누락 방지용 짧은 지연
+        state.speechTimerId = setTimeout(function () {
+          state.speechTimerId = null;
+          try {
+            var utter = new SpeechSynthesisUtterance(cleanText);
+            utter.lang = 'ko-KR';
+            utter.rate = state.speechRate;
+            utter.pitch = 1.0;
+            utter.volume = 1.0;
+
+            if (!state.koreanVoice) {
+              loadKoreanVoice();
+            }
+            if (state.koreanVoice) {
+              utter.voice = state.koreanVoice;
+            }
+
+            utter.onstart = function () {
+              state.isSpeaking = true;
+              state.isSpeechStopped = false;
+              updateStopPauseButtonUI();
+            };
+
+            utter.onend = function () {
+              state.isSpeaking = false;
+              updateStopPauseButtonUI();
+            };
+
+            utter.onerror = function () {
+              state.isSpeaking = false;
+              updateStopPauseButtonUI();
+            };
+
+            state.isSpeaking = true;
+            updateStopPauseButtonUI();
+            window.speechSynthesis.speak(utter);
+          } catch (e) {
+            state.isSpeaking = false;
+            updateStopPauseButtonUI();
+          }
+        }, 45);
+      }
+
+      /* =========================================================
+         최근 안내 기록 (최대 5개)
+         ========================================================= */
+      function loadHistory() {
+        try {
+          var raw = safeGetStorage(STORAGE_KEYS.HISTORY, '[]');
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            state.history = parsed.slice(0, MAX_HISTORY);
+          }
+        } catch (e) {
+          state.history = [];
+        }
+        renderHistory();
+      }
+
+      function addHistory(text, modeLabel) {
+        if (!text) return;
+        var item = {
+          id: String(Date.now()),
+          text: text,
+          mode: modeLabel || (state.mode === 'ai' ? 'AI 상세' : '기본 분석'),
+          time: formatTimeNow()
+        };
+
+        state.history.unshift(item);
+        if (state.history.length > MAX_HISTORY) {
+          state.history = state.history.slice(0, MAX_HISTORY);
+        }
+
+        safeSetStorage(STORAGE_KEYS.HISTORY, JSON.stringify(state.history));
+        renderHistory();
+      }
+
+      function renderHistory() {
+        dom.historyList.innerHTML = '';
+
+        if (!state.history.length) {
+          var emptyLi = document.createElement('li');
+          emptyLi.className = 'history-empty';
+          emptyLi.textContent = '아직 안내 기록이 없습니다. 화면을 탭하면 최근 5개 설명이 여기에 저장됩니다.';
+          dom.historyList.appendChild(emptyLi);
+          return;
+        }
+
+        state.history.forEach(function (item, idx) {
+          var li = document.createElement('li');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'history-card-btn';
+          btn.setAttribute(
+            'aria-label',
+            '최근 기록 ' + (idx + 1) + '번, ' + item.time + ', ' + item.text + '. 누르면 다시 듣습니다.'
+          );
+
+          var meta = document.createElement('div');
+          meta.className = 'history-meta';
+
+          var modeSpan = document.createElement('span');
+          modeSpan.textContent = (idx + 1) + '. ' + item.mode;
+
+          var timeSpan = document.createElement('span');
+          timeSpan.textContent = item.time;
+
+          meta.appendChild(modeSpan);
+          meta.appendChild(timeSpan);
+
+          var desc = document.createElement('div');
+          desc.className = 'history-desc';
+          desc.textContent = item.text;
+
+          btn.appendChild(meta);
+          btn.appendChild(desc);
+
+          btn.addEventListener('click', function () {
+            vibrate(40);
+            state.lastDescription = item.text;
+            setCaption(item.text, item.mode);
+            speak(item.text);
+          });
+
+          li.appendChild(btn);
+          dom.historyList.appendChild(li);
+        });
+      }
+
+      /* =========================================================
+         카메라 제어 (후면 카메라 우선 + 꼼꼼한 예외 처리)
+         ========================================================= */
+      function stopCameraStream() {
+        if (state.cameraStream) {
+          try {
+            state.cameraStream.getTracks().forEach(function (track) {
+              track.stop();
+            });
+          } catch (e) {
+            // 무시
+          }
+          state.cameraStream = null;
+        }
+        state.cameraReady = false;
+      }
+
+      function showCameraFallback(message, announceVoice) {
+        dom.cameraFallbackMsg.textContent = message;
+        dom.cameraFallback.classList.add('visible');
+        updateEngineStatus('카메라 미연결 (이미지 테스트 가능)', 'error');
+        setCaption(message, '안내');
+        if (announceVoice) {
+          vibrate([120, 60, 120]);
+          speak(message, { isSystemNotice: true });
+        }
+      }
+
+      function hideCameraFallback() {
+        dom.cameraFallback.classList.remove('visible');
+      }
+
+      function startCamera(announceOnError) {
+        stopCameraStream();
+        hideCameraFallback();
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          var insecureMsg = window.isSecureContext === false
+            ? '보안 연결 환경이 아니어서 카메라를 켤 수 없습니다. HTTPS로 접속하거나 이미지 업로드로 테스트 버튼을 사용해 주세요.'
+            : '이 브라우저에서는 카메라 기능을 지원하지 않습니다. 이미지 업로드로 테스트 버튼을 사용해 주세요.';
+          showCameraFallback(insecureMsg, announceOnError);
+          return Promise.resolve(false);
+        }
+
+        var primaryConstraints = {
+          audio: false,
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          }
+        };
+
+        return navigator.mediaDevices.getUserMedia(primaryConstraints)
+          .catch(function (err) {
+            if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+              return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+            }
+            throw err;
+          })
+          .then(function (stream) {
+            state.cameraStream = stream;
+            state.sourceType = 'camera';
+            dom.uploadedImage.style.display = 'none';
+            dom.video.style.display = 'block';
+            dom.imageModeBar.classList.remove('visible');
+
+            dom.video.srcObject = stream;
+            dom.video.setAttribute('playsinline', '');
+            dom.video.muted = true;
+
+            var tracks = stream.getVideoTracks();
+            if (tracks && tracks[0]) {
+              tracks[0].onended = function () {
+                state.cameraReady = false;
+                if (state.sourceType === 'camera') {
+                  showCameraFallback(
+                    '카메라 연결이 끊어졌습니다. 다시 시도하거나 이미지 업로드로 테스트해 주세요.',
+                    true
+                  );
+                }
+              };
+            }
+
+            return dom.video.play().then(function () {
+              state.cameraReady = true;
+              refreshStatusBanner();
+              return true;
+            }).catch(function () {
+              state.cameraReady = true;
+              refreshStatusBanner();
+              return true;
+            });
+          })
+          .catch(function (err) {
+            var reason = '카메라를 시작할 수 없습니다. 이미지 업로드로 테스트 버튼을 사용해 주세요.';
+            if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+              reason = '카메라 권한이 거부되었습니다. 브라우저 설정에서 카메라를 허용하거나, 아래 이미지 업로드로 테스트 버튼을 사용해 주세요.';
+            } else if (err && (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError')) {
+              reason = '연결된 카메라를 찾지 못했습니다. PC 환경이라면 이미지 업로드로 테스트 버튼을 사용해 보세요.';
+            } else if (err && (err.name === 'NotReadableError' || err.name === 'TrackStartError')) {
+              reason = '다른 앱에서 카메라를 사용 중이어서 열 수 없습니다. 다른 앱을 닫고 다시 시도해 주세요.';
+            }
+            showCameraFallback(reason, announceOnError);
+            return false;
+          });
+      }
+
+      /* =========================================================
+         TensorFlow.js COCO-SSD 경량 모델 로드 (실패 시 오프라인 분석 자동 전환)
+         ========================================================= */
+      function ensureCocoModel() {
+        if (state.cocoModel) {
+          return Promise.resolve(state.cocoModel);
+        }
+        if (state.cocoFailed) {
+          return Promise.resolve(null);
+        }
+        if (state.cocoLoading) {
+          return state.cocoLoading;
+        }
+
+        if (typeof window.cocoSsd === 'undefined' || typeof window.tf === 'undefined') {
+          state.cocoFailed = true;
+          refreshStatusBanner();
+          return Promise.resolve(null);
+        }
+
+        updateEngineStatus('기본 객체 인식 모델 불러오는 중...', '');
+
+        state.cocoLoading = Promise.resolve()
+          .then(function () {
+            // 모바일 호환성을 위해 WebGL 우선, 실패 시 CPU 백엔드 자동 선택
+            return window.tf.ready();
+          })
+          .then(function () {
+            return window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+          })
+          .then(function (model) {
+            state.cocoModel = model;
+            state.cocoLoading = null;
+            refreshStatusBanner();
+            return model;
+          })
+          .catch(function () {
+            state.cocoFailed = true;
+            state.cocoLoading = null;
+            refreshStatusBanner();
+            return null;
+          });
+
+        return state.cocoLoading;
+      }
+
+      /* =========================================================
+         현재 프레임 캡처 및 장면 변화 감지 (자동 안내용)
+         ========================================================= */
+      function getActiveVisualSource() {
+        if (state.sourceType === 'image' && dom.uploadedImage.complete && dom.uploadedImage.naturalWidth > 0) {
+          return {
+            element: dom.uploadedImage,
+            width: dom.uploadedImage.naturalWidth,
+            height: dom.uploadedImage.naturalHeight
+          };
+        }
+        if (state.sourceType === 'camera' && state.cameraReady && dom.video.videoWidth > 0 && dom.video.videoHeight > 0) {
+          return {
+            element: dom.video,
+            width: dom.video.videoWidth,
+            height: dom.video.videoHeight
+          };
+        }
+        return null;
+      }
+
+      function captureFrameToCanvas(maxWidth) {
+        var source = getActiveVisualSource();
+        if (!source) return null;
+
+        var scale = source.width > maxWidth ? (maxWidth / source.width) : 1;
+        var targetW = Math.max(1, Math.round(source.width * scale));
+        var targetH = Math.max(1, Math.round(source.height * scale));
+
+        dom.captureCanvas.width = targetW;
+        dom.captureCanvas.height = targetH;
+
+        var ctx = dom.captureCanvas.getContext('2d');
+        ctx.drawImage(source.element, 0, 0, targetW, targetH);
+
+        return {
+          canvas: dom.captureCanvas,
+          width: targetW,
+          height: targetH
+        };
+      }
+
+      function computeFrameLumaVector(sourceElement) {
+        var w = 32;
+        var h = 24;
+        var ctx = dom.diffCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(sourceElement, 0, 0, w, h);
+        var data = ctx.getImageData(0, 0, w, h).data;
+        var luma = new Uint8Array(w * h);
+        for (var i = 0, p = 0; i < data.length; i += 4, p++) {
+          luma[p] = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        }
+        return luma;
+      }
+
+      function measureFrameDiff(lumaA, lumaB) {
+        if (!lumaA || !lumaB || lumaA.length !== lumaB.length) return 255;
+        var sum = 0;
+        for (var i = 0; i < lumaA.length; i++) {
+          sum += Math.abs(lumaA[i] - lumaB[i]);
+        }
+        return sum / lumaA.length;
+      }
+
+      /* =========================================================
+         오버레이 바운딩 박스 표시 (시각 확인용)
+         ========================================================= */
+      function clearOverlay() {
+        var ctx = dom.overlayCanvas.getContext('2d');
+        ctx.clearRect(0, 0, dom.overlayCanvas.width, dom.overlayCanvas.height);
+      }
+
+      function drawDetectionsOverlay(predictions, srcWidth, srcHeight) {
+        var rect = dom.overlayCanvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+
+        dom.overlayCanvas.width = Math.round(rect.width);
+        dom.overlayCanvas.height = Math.round(rect.height);
+
+        var ctx = dom.overlayCanvas.getContext('2d');
+        ctx.clearRect(0, 0, dom.overlayCanvas.width, dom.overlayCanvas.height);
+
+        if (!predictions || !predictions.length) return;
+
+        // cover / contain 좌표 보정
+        var isContain = state.sourceType === 'image';
+        var scaleX = dom.overlayCanvas.width / srcWidth;
+        var scaleY = dom.overlayCanvas.height / srcHeight;
+        var scale = isContain ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
+        var offsetX = (dom.overlayCanvas.width - srcWidth * scale) / 2;
+        var offsetY = (dom.overlayCanvas.height - srcHeight * scale) / 2;
+
+        ctx.lineWidth = 3;
+        ctx.font = 'bold 16px sans-serif';
+
+        predictions.forEach(function (pred) {
+          var x = pred.bbox[0] * scale + offsetX;
+          var y = pred.bbox[1] * scale + offsetY;
+          var w = pred.bbox[2] * scale;
+          var h = pred.bbox[3] * scale;
+
+          var info = COCO_KO_MAP[pred.class];
+          var label = info ? info.name : pred.class;
+
+          ctx.strokeStyle = '#ffe600';
+          ctx.strokeRect(x, y, w, h);
+
+          var textW = ctx.measureText(label).width + 14;
+          var labelY = Math.max(26, y);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+          ctx.fillRect(x, labelY - 24, textW, 24);
+          ctx.fillStyle = '#ffe600';
+          ctx.fillText(label, x + 7, labelY - 7);
+        });
+      }
+
+      /* =========================================================
+         1) 기본 모드 분석: COCO-SSD + 완전 오프라인 밝기/영역 폴백
+         ========================================================= */
+      function analyzeOfflinePixelFallback(canvas) {
+        var w = 32;
+        var h = 24;
+        var ctx = dom.diffCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(canvas, 0, 0, w, h);
+        var data = ctx.getImageData(0, 0, w, h).data;
+
+        var zoneSum = [0, 0, 0];
+        var zoneCount = [0, 0, 0];
+        var totalLuma = 0;
+
+        for (var y = 0; y < h; y++) {
+          for (var x = 0; x < w; x++) {
+            var idx = (y * w + x) * 4;
+            var luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+            totalLuma += luma;
+
+            var zoneIdx = x < 11 ? 0 : (x > 20 ? 2 : 1);
+            zoneSum[zoneIdx] += luma;
+            zoneCount[zoneIdx]++;
+          }
+        }
+
+        var avg = totalLuma / (w * h);
+        var leftAvg = zoneSum[0] / zoneCount[0];
+        var centerAvg = zoneSum[1] / zoneCount[1];
+        var rightAvg = zoneSum[2] / zoneCount[2];
+
+        var brightnessText;
+        var signature;
+
+        if (avg < 42) {
+          brightnessText = '주변이 매우 어둡습니다. 조명을 켜거나 카메라가 가려졌는지 확인해 주세요.';
+          signature = 'offline:very_dark';
+        } else if (avg > 215) {
+          brightnessText = '정면이 매우 밝은 빛이나 흰 벽면으로 보입니다.';
+          signature = 'offline:very_bright';
+        } else {
+          var maxZone = Math.max(leftAvg, centerAvg, rightAvg);
+          var minZone = Math.min(leftAvg, centerAvg, rightAvg);
+          if (maxZone - minZone > 40) {
+            var brightSide = maxZone === leftAvg ? '왼쪽' : (maxZone === rightAvg ? '오른쪽' : '중앙');
+            var darkSide = minZone === leftAvg ? '왼쪽' : (minZone === rightAvg ? '오른쪽' : '중앙');
+            brightnessText = brightSide + '이 밝고 ' + darkSide + '에 어두운 물체나 그림자가 있습니다.';
+            signature = 'offline:' + brightSide + ':' + darkSide;
+          } else {
+            brightnessText = '오프라인 기본 분석 중입니다. 화면 밝기는 보통이며 뚜렷한 물체 구분을 위해 인터넷 연결 시 정확도가 높아집니다.';
+            signature = 'offline:normal';
+          }
+        }
+
+        return {
+          text: brightnessText,
+          signature: signature,
+          modeLabel: '오프라인 기본'
+        };
+      }
+
+      function buildCocoSentence(predictions, width) {
+        var valid = predictions.filter(function (p) {
+          return p.score >= 0.42;
+        });
+
+        if (!valid.length) {
+          return {
+            text: '정면에 뚜렷하게 인식되는 물체가 없습니다.',
+            signature: 'coco:none',
+            filtered: []
+          };
+        }
+
+        var groups = {};
+        valid.forEach(function (pred) {
+          var centerX = (pred.bbox[0] + pred.bbox[2] / 2) / width;
+          var zone = centerX < 0.35 ? '왼쪽' : (centerX > 0.65 ? '오른쪽' : '중앙');
+          var info = COCO_KO_MAP[pred.class] || { name: pred.class, unit: '개' };
+          var key = zone + '|' + info.name;
+          var area = pred.bbox[2] * pred.bbox[3];
+
+          if (!groups[key]) {
+            groups[key] = {
+              zone: zone,
+              name: info.name,
+              unit: info.unit,
+              count: 0,
+              maxArea: 0
+            };
+          }
+          groups[key].count += 1;
+          if (area > groups[key].maxArea) {
+            groups[key].maxArea = area;
+          }
+        });
+
+        var zoneOrder = { '중앙': 0, '왼쪽': 1, '오른쪽': 2 };
+        var list = Object.keys(groups).map(function (k) {
+          return groups[k];
+        }).sort(function (a, b) {
+          if (b.maxArea !== a.maxArea) return b.maxArea - a.maxArea;
+          return zoneOrder[a.zone] - zoneOrder[b.zone];
+        });
+
+        // 간결한 한 문장 유지를 위해 가장 뚜렷한 최대 3개 그룹만 안내
+        var topItems = list.slice(0, 3).sort(function (a, b) {
+          return zoneOrder[a.zone] - zoneOrder[b.zone];
+        });
+
+        var phrases = topItems.map(function (item) {
+          return item.zone + '에 ' + item.name + ' ' + item.count + item.unit;
+        });
+
+        var lastItem = topItems[topItems.length - 1];
+        var endingParticle = particleIGa(lastItem.unit);
+        var sentence = phrases.join(', ') + endingParticle + ' 있습니다.';
+
+        var signature = topItems.map(function (item) {
+          return item.zone + ':' + item.name + ':' + item.count;
+        }).sort().join('|');
+
+        return {
+          text: sentence,
+          signature: 'coco:' + signature,
+          filtered: valid
+        };
+      }
+
+      function analyzeWithBasicMode(frame) {
+        return ensureCocoModel().then(function (model) {
+          if (!model) {
+            clearOverlay();
+            return analyzeOfflinePixelFallback(frame.canvas);
+          }
+
+          return model.detect(frame.canvas, 8, 0.42).then(function (predictions) {
+            var result = buildCocoSentence(predictions, frame.width);
+            drawDetectionsOverlay(result.filtered, frame.width, frame.height);
+
+            if (result.filtered.length === 0) {
+              // 아무 물체도 안 잡힐 때 어두움 여부만 추가 확인
+              var fallbackCheck = analyzeOfflinePixelFallback(frame.canvas);
+              if (fallbackCheck.signature === 'offline:very_dark') {
+                return {
+                  text: '주변이 매우 어두워 물체가 잘 보이지 않습니다.',
+                  signature: 'coco:dark',
+                  modeLabel: '기본 분석'
+                };
+              }
+            }
+
+            return {
+              text: result.text,
+              signature: result.signature,
+              modeLabel: '기본 분석'
+            };
+          });
+        }).catch(function () {
+          clearOverlay();
+          return analyzeOfflinePixelFallback(frame.canvas);
+        });
+      }
+
+      /* =========================================================
+         2) AI 상세 설명 모드: Gemini API (사용자 localStorage 키 직접 호출)
+         ========================================================= */
+      function analyzeWithGeminiMode(frame) {
+        if (!state.apiKey) {
+          return Promise.reject({
+            code: 'NO_KEY',
+            message: 'Gemini API 키가 설정되지 않았습니다. 설정에서 키를 입력하거나 기본 모드로 전환해 주세요.'
+          });
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return Promise.reject({
+            code: 'OFFLINE',
+            message: '인터넷 연결이 끊어져 기본 분석으로 대신 안내합니다.'
+          });
+        }
+
+        var dataUrl = frame.canvas.toDataURL('image/jpeg', 0.72);
+        var base64Data = dataUrl.split(',')[1];
+        var modelName = state.geminiModel || 'gemini-2.5-flash';
+        var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(modelName) + ':generateContent?key=' + encodeURIComponent(state.apiKey);
+
+        var promptText =
+          '당신은 시각장애인을 돕는 카메라 음성 도우미 소리눈입니다. ' +
+          '사진의 핵심 장면(앞에 있는 장애물, 문, 사람, 주요 물체와 위치)을 ' +
+          '1~2문장(30자~50자 내외)의 아주 간략하고 명확한 한국어 존댓말로 설명해 주세요. ' +
+          '예시: "앞에 유리문이 있고 오른쪽에 의자가 있습니다." ' +
+          '인사말, 감탄사, 특수문자, 마크다운은 절대 쓰지 마세요.';
+
+        var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var timeoutId = setTimeout(function () {
+          if (controller) controller.abort();
+        }, 12000);
+
+        return fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller ? controller.signal : undefined,
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: promptText },
+                {
+                  inline_data: {
+                    mime_type: 'image/jpeg',
+                    data: base64Data
+                  }
+                }
+              ]
+            }],
+            generationConfig: {
+              temperature: 0.2,
+              maxOutputTokens: 120
+            }
+          })
+        }).then(function (res) {
+          clearTimeout(timeoutId);
+          if (!res.ok) {
+            if (res.status === 400 || res.status === 401 || res.status === 403) {
+              throw {
+                code: 'AUTH',
+                message: 'Gemini API 키가 올바르지 않거나 접근 권한이 없습니다. 설정에서 키를 확인해 주세요.'
+              };
+            }
+            if (res.status === 404) {
+              throw {
+                code: 'MODEL',
+                message: '선택한 Gemini 모델을 사용할 수 없습니다. 설정에서 다른 모델로 변경해 주세요.'
+              };
+            }
+            if (res.status === 429) {
+              throw {
+                code: 'QUOTA',
+                message: 'Gemini API 호출 한도를 초과했습니다. 잠시 후 시도하거나 기본 모드를 사용해 주세요.'
+              };
+            }
+            throw {
+              code: 'HTTP_' + res.status,
+              message: 'AI 서버 응답 오류가 발생했습니다. 기본 분석으로 대신 안내합니다.'
+            };
+          }
+          return res.json();
+        }).then(function (json) {
+          var candidates = json && json.candidates;
+          var parts = candidates && candidates[0] && candidates[0].content && candidates[0].content.parts;
+          var rawText = '';
+          if (parts && parts.length) {
+            rawText = parts.map(function (p) { return p.text || ''; }).join(' ');
+          }
+          var cleaned = rawText
+            .replace(/[*#`_~>]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          if (!cleaned) {
+            throw {
+              code: 'EMPTY',
+              message: '장면 설명을 생성하지 못했습니다. 다시 한 번 화면을 탭해 주세요.'
+            };
+          }
+
+          clearOverlay();
+          return {
+            text: cleaned,
+            signature: 'ai:' + cleaned,
+            modeLabel: 'AI 상세'
+          };
+        }).catch(function (err) {
+          clearTimeout(timeoutId);
+          if (err && err.name === 'AbortError') {
+            throw {
+              code: 'TIMEOUT',
+              message: '네트워크 응답이 느려 기본 분석으로 대신 안내합니다.'
+            };
+          }
+          if (err && err.code) {
+            throw err;
+          }
+          throw {
+            code: 'NETWORK',
+            message: '네트워크 연결 오류로 기본 분석으로 대신 안내합니다.'
+          };
+        });
+      }
+
+      /* =========================================================
+         통합 장면 분석 실행 (수동 탭 / 자동 안내 공용)
+         ========================================================= */
+      function analyzeCurrentScene(options) {
+        options = options || {};
+        var isAuto = Boolean(options.isAuto);
+
+        if (state.isAnalyzing) return;
+
+        var source = getActiveVisualSource();
+        if (!source) {
+          if (!isAuto) {
+            var noSrcMsg = '카메라가 아직 준비되지 않았습니다. 카메라 권한을 허용하거나 이미지 업로드로 테스트해 주세요.';
+            vibrate([120, 60, 120]);
+            setCaption(noSrcMsg, '안내');
+            speak(noSrcMsg, { isSystemNotice: true });
+          }
+          return;
+        }
+
+        // 자동 안내일 경우 프레임 픽셀 변화 먼저 점검
+        var currentLuma = computeFrameLumaVector(source.element);
+        if (isAuto && state.lastAutoFrameLuma) {
+          var visualDiff = measureFrameDiff(currentLuma, state.lastAutoFrameLuma);
+          // AI 모드는 변화 임계값을 조금 더 보수적으로 두어 불필요한 호출 방지
+          var diffThreshold = state.mode === 'ai' ? 14 : 9;
+          if (visualDiff < diffThreshold) {
+            return;
+          }
+        }
+
+        state.isAnalyzing = true;
+        dom.btnTapAnalyze.classList.add('analyzing');
+        dom.tapHintBadge.textContent = '장면을 분석하고 있습니다...';
+
+        if (!isAuto) {
+          vibrate(40);
+        }
+
+        var frame = captureFrameToCanvas(640);
+        if (!frame) {
+          state.isAnalyzing = false;
+          dom.btnTapAnalyze.classList.remove('analyzing');
+          dom.tapHintBadge.textContent = '화면을 탭하여 설명 듣기';
+          return;
+        }
+
+        var analysisPromise;
+        if (state.mode === 'ai') {
+          analysisPromise = analyzeWithGeminiMode(frame).catch(function (err) {
+            // 키 누락/인증/할당량 오류는 원인만 명확히 안내, 네트워크/오프라인/타임아웃은 기본 모드로 자동 폴백
+            if (err && (err.code === 'OFFLINE' || err.code === 'TIMEOUT' || err.code === 'NETWORK' || (err.code && err.code.indexOf('HTTP_') === 0))) {
+              return analyzeWithBasicMode(frame).then(function (fallbackRes) {
+                return {
+                  text: err.message + ' ' + fallbackRes.text,
+                  signature: fallbackRes.signature,
+                  modeLabel: '자동 전환(기본)'
+                };
+              });
+            }
+            return {
+              text: (err && err.message) ? err.message : 'AI 분석 중 오류가 발생했습니다.',
+              signature: 'error:' + (err && err.code ? err.code : 'unknown'),
+              modeLabel: '오류 안내',
+              isError: true
+            };
+          });
+        } else {
+          analysisPromise = analyzeWithBasicMode(frame);
+        }
+
+        analysisPromise.then(function (result) {
+          state.isAnalyzing = false;
+          dom.btnTapAnalyze.classList.remove('analyzing');
+          dom.tapHintBadge.textContent = '화면을 탭하여 설명 듣기';
+
+          if (!result || !result.text) return;
+
+          // 자동 안내일 때: 이전 안내와 의미적 결과(물체/위치 구성)가 동일하면 중복 낭독 생략
+          if (isAuto && !result.isError) {
+            state.lastAutoFrameLuma = currentLuma;
+            if (result.signature && result.signature === state.lastAutoSignature) {
+              return;
+            }
+          }
+
+          state.lastAutoFrameLuma = currentLuma;
+          if (!result.isError) {
+            state.lastAutoSignature = result.signature;
+            state.lastDescription = result.text;
+            addHistory(result.text, result.modeLabel);
+            vibrate([40, 50, 40]);
+          } else {
+            vibrate([120, 60, 120]);
+          }
+
+          setCaption(result.text, result.modeLabel);
+          speak(result.text, { isSystemNotice: Boolean(result.isError) });
+        }).catch(function () {
+          state.isAnalyzing = false;
+          dom.btnTapAnalyze.classList.remove('analyzing');
+          dom.tapHintBadge.textContent = '화면을 탭하여 설명 듣기';
+          var errText = '장면 분석 중 예기치 않은 오류가 발생했습니다. 다시 시도해 주세요.';
+          vibrate([120, 60, 120]);
+          setCaption(errText, '오류 안내');
+          speak(errText, { isSystemNotice: true });
+        });
+      }
+
+      /* =========================================================
+         자동 안내 타이머 제어 (3초 / 5초 / 10초)
+         ========================================================= */
+      function stopAutoGuide(silent) {
+        if (state.autoTimerId) {
+          clearInterval(state.autoTimerId);
+          state.autoTimerId = null;
+        }
+        state.autoEnabled = false;
+        updateAutoUI();
+        if (!silent) {
+          speak('자동 안내를 껐습니다.', { isSystemNotice: true });
+        }
+      }
+
+      function startAutoGuide() {
+        if (state.autoTimerId) {
+          clearInterval(state.autoTimerId);
+        }
+        state.autoEnabled = true;
+        state.lastAutoFrameLuma = null;
+        state.lastAutoSignature = '';
+        updateAutoUI();
+
+        speak('자동 안내를 켰습니다. ' + state.intervalSec + '초 간격으로 장면이 바뀔 때만 알려 드립니다.', { isSystemNotice: true });
+
+        state.autoTimerId = setInterval(function () {
+          if (!document.hidden && state.autoEnabled) {
+            analyzeCurrentScene({ isAuto: true });
+          }
+        }, state.intervalSec * 1000);
+      }
+
+      function updateAutoUI() {
+        if (state.autoEnabled) {
+          dom.btnAutoToggle.classList.add('active');
+          dom.btnAutoToggle.setAttribute('aria-pressed', 'true');
+          dom.btnAutoToggle.setAttribute('aria-label', '자동 안내 켜짐. 누르면 끕니다.');
+          dom.autoToggleTitle.textContent = '자동 안내: 켜짐';
+          dom.autoToggleSub.textContent = state.intervalSec + '초마다 변화 감지 중';
+        } else {
+          dom.btnAutoToggle.classList.remove('active');
+          dom.btnAutoToggle.setAttribute('aria-pressed', 'false');
+          dom.btnAutoToggle.setAttribute('aria-label', '자동 안내 꺼짐. 누르면 켭니다.');
+          dom.autoToggleTitle.textContent = '자동 안내: 꺼짐';
+          dom.autoToggleSub.textContent = '장면이 바뀔 때만 읽기';
+        }
+
+        dom.intervalLabel.textContent = '간격: ' + state.intervalSec + '초';
+        dom.btnIntervalCycle.setAttribute('aria-label', '자동 안내 간격 변경. 현재 ' + state.intervalSec + '초');
+      }
+
+      /* =========================================================
+         이미지 업로드 테스트 처리
+         ========================================================= */
+      function handleImageFileSelected(file) {
+        if (!file) return;
+        if (file.type && file.type.indexOf('image/') !== 0) {
+          var badTypeMsg = '이미지 파일만 선택할 수 있습니다. 사진 파일을 선택해 주세요.';
+          vibrate([120, 60, 120]);
+          setCaption(badTypeMsg, '오류 안내');
+          speak(badTypeMsg, { isSystemNotice: true });
+          return;
+        }
+
+        var reader = new FileReader();
+        reader.onload = function (ev) {
+          dom.uploadedImage.onload = function () {
+            state.sourceType = 'image';
+            state.lastAutoFrameLuma = null;
+            state.lastAutoSignature = '';
+            dom.video.style.display = 'none';
+            dom.uploadedImage.style.display = 'block';
+            dom.imageModeBar.classList.add('visible');
+            hideCameraFallback();
+            clearOverlay();
+            updateEngineStatus('이미지 테스트 모드', 'ready');
+
+            // 자동 안내가 켜져 있었다면 정지 이미지 중복 감지를 막기 위해 유지하되 즉시 1회 분석
+            analyzeCurrentScene({ isAuto: false });
+          };
+
+          dom.uploadedImage.onerror = function () {
+            var loadErrMsg = '선택한 이미지를 불러올 수 없습니다. 다른 사진 파일을 선택해 주세요.';
+            vibrate([120, 60, 120]);
+            setCaption(loadErrMsg, '오류 안내');
+            speak(loadErrMsg, { isSystemNotice: true });
+          };
+
+          dom.uploadedImage.src = ev.target.result;
+        };
+
+        reader.onerror = function () {
+          var readErrMsg = '파일을 읽는 중 오류가 발생했습니다. 다시 시도해 주세요.';
+          vibrate([120, 60, 120]);
+          setCaption(readErrMsg, '오류 안내');
+          speak(readErrMsg, { isSystemNotice: true });
+        };
+
+        reader.readAsDataURL(file);
+      }
+
+      /* =========================================================
+         설정 및 UI 동기화
+         ========================================================= */
+      function refreshStatusBanner() {
+        if (state.sourceType === 'image') {
+          updateEngineStatus('이미지 테스트 모드', 'ready');
+          return;
+        }
+        if (!state.cameraReady) {
+          updateEngineStatus('카메라 연결 대기 중', '');
+          return;
+        }
+        if (state.mode === 'ai') {
+          if (state.apiKey) {
+            updateEngineStatus('AI 상세 설명 준비됨 (' + state.geminiModel + ')', 'ready');
+          } else {
+            updateEngineStatus('AI 모드 (API 키 필요)', 'error');
+          }
+        } else {
+          if (state.cocoModel) {
+            updateEngineStatus('기본 객체 인식 준비됨', 'ready');
+          } else if (state.cocoFailed) {
+            updateEngineStatus('오프라인 기본 분석 준비됨', 'ready');
+          } else {
+            updateEngineStatus('기본 인식 모델 로딩 중...', '');
+          }
+        }
+      }
+
+      function updateModalModeUI(targetMode) {
+        var isAi = targetMode === 'ai';
+        dom.btnSelectBasicMode.classList.toggle('active', !isAi);
+        dom.btnSelectBasicMode.setAttribute('aria-pressed', String(!isAi));
+        dom.btnSelectAiMode.classList.toggle('active', isAi);
+        dom.btnSelectAiMode.setAttribute('aria-pressed', String(isAi));
+      }
+
+      function updateModeUI() {
+        var isAi = state.mode === 'ai';
+        dom.modeQuickTitle.textContent = isAi ? '모드: AI 상세' : '모드: 기본 분석';
+        dom.modeQuickSub.textContent = isAi
+          ? (state.apiKey ? 'Gemini 연결됨' : '설정에서 키 입력')
+          : '무료 기기 내 인식';
+
+        dom.btnModeQuick.setAttribute(
+          'aria-label',
+          '분석 모드 전환. 현재 ' + (isAi ? 'AI 상세 설명 모드' : '기본 분석 모드')
+        );
+
+        dom.captionModeTag.textContent = isAi ? 'AI 상세' : '기본 분석';
+        updateModalModeUI(state.mode);
+        refreshStatusBanner();
+      }
+
+      function updateSpeedUI() {
+        var formatted = state.speechRate.toFixed(1) + 'x';
+        dom.speedQuickLabel.textContent = '속도 ' + formatted;
+        dom.modalSpeedDisplay.textContent = formatted;
+        dom.btnSpeedQuick.setAttribute('aria-label', '음성 속도 변경. 현재 ' + state.speechRate.toFixed(1) + '배속');
+      }
+
+      function setSpeechRate(newRate, announce) {
+        var clamped = Math.round(Math.min(1.5, Math.max(0.8, newRate)) * 10) / 10;
+        state.speechRate = clamped;
+        safeSetStorage(STORAGE_KEYS.SPEECH_RATE, String(clamped));
+        updateSpeedUI();
+        if (announce) {
+          speak('음성 속도 ' + clamped.toFixed(1) + '배', { isSystemNotice: true });
+        }
+      }
+
+      function openSettingsModal() {
+        vibrate(30);
+        state.draftMode = state.mode;
+        dom.geminiKeyInput.value = state.apiKey;
+        dom.geminiModelSelect.value = state.geminiModel;
+        updateModalModeUI(state.draftMode);
+        updateSpeedUI();
+        dom.settingsModal.classList.add('open');
+        dom.btnCloseSettings.focus();
+      }
+
+      function closeSettingsModal() {
+        vibrate(30);
+        dom.settingsModal.classList.remove('open');
+        dom.btnOpenSettings.focus();
+      }
+
+      function loadSavedSettings() {
+        state.apiKey = safeGetStorage(STORAGE_KEYS.API_KEY, '');
+        state.geminiModel = safeGetStorage(STORAGE_KEYS.MODEL, 'gemini-2.5-flash');
+
+        var savedMode = safeGetStorage(STORAGE_KEYS.MODE, 'basic');
+        state.mode = (savedMode === 'ai' && state.apiKey) ? 'ai' : 'basic';
+
+        var savedRate = parseFloat(safeGetStorage(STORAGE_KEYS.SPEECH_RATE, '1.0'));
+        if (!isNaN(savedRate) && savedRate >= 0.8 && savedRate <= 1.5) {
+          state.speechRate = Math.round(savedRate * 10) / 10;
+        }
+
+        var savedInterval = parseInt(safeGetStorage(STORAGE_KEYS.INTERVAL_SEC, '5'), 10);
+        if (INTERVAL_OPTIONS.indexOf(savedInterval) !== -1) {
+          state.intervalSec = savedInterval;
+        }
+
+        updateModeUI();
+        updateSpeedUI();
+        updateAutoUI();
+      }
+
+      /* =========================================================
+         이벤트 리스너 바인딩
+         ========================================================= */
+      function bindEvents() {
+        // 중앙 초대형 탭 영역 -> 즉시 장면 분석
+        dom.btnTapAnalyze.addEventListener('click', function () {
+          unlockSpeech();
+          analyzeCurrentScene({ isAuto: false });
+        });
+
+        // 자동 안내 토글
+        dom.btnAutoToggle.addEventListener('click', function () {
+          vibrate(40);
+          if (state.autoEnabled) {
+            stopAutoGuide(false);
+          } else {
+            startAutoGuide();
+          }
+        });
+
+        // 자동 안내 간격 (3초 -> 5초 -> 10초)
+        dom.btnIntervalCycle.addEventListener('click', function () {
+          vibrate(30);
+          var idx = INTERVAL_OPTIONS.indexOf(state.intervalSec);
+          state.intervalSec = INTERVAL_OPTIONS[(idx + 1) % INTERVAL_OPTIONS.length];
+          safeSetStorage(STORAGE_KEYS.INTERVAL_SEC, String(state.intervalSec));
+          updateAutoUI();
+
+          if (state.autoEnabled) {
+            clearInterval(state.autoTimerId);
+            state.autoTimerId = setInterval(function () {
+              if (!document.hidden && state.autoEnabled) {
+                analyzeCurrentScene({ isAuto: true });
+              }
+            }, state.intervalSec * 1000);
+          }
+          speak('자동 안내 간격을 ' + state.intervalSec + '초로 변경했습니다.', { isSystemNotice: true });
+        });
+
+        // 방금 설명 다시 듣기
+        dom.btnReplay.addEventListener('click', function () {
+          vibrate(35);
+          if (state.lastDescription) {
+            speak(state.lastDescription);
+          } else {
+            speak('아직 안내된 설명이 없습니다. 화면을 크게 한 번 탭해 보세요.', { isSystemNotice: true });
+          }
+        });
+
+        // 음성 일시정지 / 중지 (모바일 Chrome/Safari 100% 호환)
+        dom.btnStopPause.addEventListener('click', function () {
+          vibrate(40);
+          if (state.isSpeaking) {
+            stopSpeech(true);
+          } else if (state.isSpeechStopped && state.lastSpokenText) {
+            speak(state.lastSpokenText);
+          } else {
+            stopSpeech(false);
+          }
+        });
+
+        // 빠른 속도 전환 (0.8 ~ 1.5)
+        dom.btnSpeedQuick.addEventListener('click', function () {
+          vibrate(30);
+          var currentIdx = SPEED_STEPS.indexOf(state.speechRate);
+          var nextIdx = (currentIdx + 1) % SPEED_STEPS.length;
+          setSpeechRate(SPEED_STEPS[nextIdx], true);
+        });
+
+        // 이미지 업로드 버튼 (하단 & 카메라 오류 패널 공용)
+        function openFilePicker() {
+          vibrate(35);
+          dom.imageUploadInput.value = '';
+          dom.imageUploadInput.click();
+        }
+
+        dom.btnUploadImage.addEventListener('click', openFilePicker);
+        dom.btnFallbackUpload.addEventListener('click', openFilePicker);
+
+        dom.imageUploadInput.addEventListener('change', function (e) {
+          var file = e.target.files && e.target.files[0];
+          if (file) {
+            handleImageFileSelected(file);
+          }
+        });
+
+        // 카메라로 복귀 / 재시도
+        dom.btnReturnCamera.addEventListener('click', function () {
+          vibrate(40);
+          startCamera(true).then(function (ok) {
+            if (ok) {
+              speak('실시간 카메라 화면으로 돌아왔습니다.', { isSystemNotice: true });
+            }
+          });
+        });
+
+        dom.btnRetryCamera.addEventListener('click', function () {
+          vibrate(40);
+          startCamera(true).then(function (ok) {
+            if (ok) {
+              speak('카메라가 연결되었습니다. 화면을 탭하면 장면을 안내합니다.', { isSystemNotice: true });
+            }
+          });
+        });
+
+        // 빠른 모드 전환 버튼
+        dom.btnModeQuick.addEventListener('click', function () {
+          vibrate(40);
+          if (state.mode === 'basic') {
+            if (!state.apiKey) {
+              speak('AI 상세 설명을 사용하려면 설정에서 Gemini API 키를 입력해 주세요.', { isSystemNotice: true });
+              openSettingsModal();
+              return;
+            }
+            state.mode = 'ai';
+            safeSetStorage(STORAGE_KEYS.MODE, 'ai');
+            updateModeUI();
+            speak('AI 상세 설명 모드로 전환했습니다.', { isSystemNotice: true });
+          } else {
+            state.mode = 'basic';
+            safeSetStorage(STORAGE_KEYS.MODE, 'basic');
+            updateModeUI();
+            speak('기본 무료 분석 모드로 전환했습니다.', { isSystemNotice: true });
+          }
+        });
+
+        // 최근 기록 영역으로 스크롤
+        dom.btnScrollHistory.addEventListener('click', function () {
+          vibrate(30);
+          dom.historySection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (state.history.length > 0) {
+            speak('최근 안내 기록 ' + state.history.length + '개가 있습니다. 항목을 누르면 다시 들려드립니다.', { isSystemNotice: true });
+          } else {
+            speak('아직 저장된 안내 기록이 없습니다.', { isSystemNotice: true });
+          }
+        });
+
+        // 기록 비우기
+        dom.btnClearHistory.addEventListener('click', function () {
+          vibrate(40);
+          state.history = [];
+          safeRemoveStorage(STORAGE_KEYS.HISTORY);
+          renderHistory();
+          speak('최근 안내 기록을 모두 비웠습니다.', { isSystemNotice: true });
+        });
+
+        // 설정 모달 열기/닫기
+        dom.btnOpenSettings.addEventListener('click', openSettingsModal);
+        dom.btnCloseSettings.addEventListener('click', closeSettingsModal);
+
+        dom.settingsModal.addEventListener('click', function (e) {
+          if (e.target === dom.settingsModal) {
+            closeSettingsModal();
+          }
+        });
+
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && dom.settingsModal.classList.contains('open')) {
+            closeSettingsModal();
+          }
+        });
+
+        // 설정 내 모드 선택 버튼
+        dom.btnSelectBasicMode.addEventListener('click', function () {
+          vibrate(30);
+          state.draftMode = 'basic';
+          updateModalModeUI(state.draftMode);
+        });
+
+        dom.btnSelectAiMode.addEventListener('click', function () {
+          vibrate(30);
+          state.draftMode = 'ai';
+          updateModalModeUI(state.draftMode);
+        });
+
+        // 설정 내 속도 조절 버튼
+        dom.btnSpeedDown.addEventListener('click', function () {
+          vibrate(30);
+          setSpeechRate(state.speechRate - 0.1, true);
+        });
+
+        dom.btnSpeedUp.addEventListener('click', function () {
+          vibrate(30);
+          setSpeechRate(state.speechRate + 0.1, true);
+        });
+
+        // 설정 저장
+        dom.btnSaveSettings.addEventListener('click', function () {
+          vibrate(40);
+          var enteredKey = dom.geminiKeyInput.value.trim();
+          var selectedModel = dom.geminiModelSelect.value || 'gemini-2.5-flash';
+
+          state.apiKey = enteredKey;
+          state.geminiModel = selectedModel;
+
+          if (enteredKey) {
+            safeSetStorage(STORAGE_KEYS.API_KEY, enteredKey);
+          } else {
+            safeRemoveStorage(STORAGE_KEYS.API_KEY);
+          }
+          safeSetStorage(STORAGE_KEYS.MODEL, selectedModel);
+
+          if (state.draftMode === 'ai' && !state.apiKey) {
+            state.mode = 'basic';
+            safeSetStorage(STORAGE_KEYS.MODE, 'basic');
+            updateModeUI();
+            closeSettingsModal();
+            speak('API 키가 비어 있어 기본 모드로 저장했습니다.', { isSystemNotice: true });
+            return;
+          }
+
+          state.mode = state.draftMode;
+          safeSetStorage(STORAGE_KEYS.MODE, state.mode);
+          updateModeUI();
+          closeSettingsModal();
+
+          var confirmMsg = state.mode === 'ai'
+            ? '설정을 저장했습니다. AI 상세 설명 모드가 활성화되었습니다.'
+            : '설정을 저장했습니다. 기본 무료 분석 모드로 동작합니다.';
+          speak(confirmMsg, { isSystemNotice: true });
+        });
+
+        // API 키 삭제
+        dom.btnDeleteApiKey.addEventListener('click', function () {
+          vibrate(50);
+          state.apiKey = '';
+          dom.geminiKeyInput.value = '';
+          safeRemoveStorage(STORAGE_KEYS.API_KEY);
+          state.draftMode = 'basic';
+          if (state.mode === 'ai') {
+            state.mode = 'basic';
+            safeSetStorage(STORAGE_KEYS.MODE, 'basic');
+          }
+          updateModeUI();
+          speak('저장된 API 키를 삭제하고 기본 모드로 전환했습니다.', { isSystemNotice: true });
+        });
+
+        // 네트워크 상태 변경 음성 알림
+        window.addEventListener('offline', function () {
+          if (state.mode === 'ai') {
+            speak('인터넷 연결이 끊어졌습니다. 기본 오프라인 분석으로 자동 전환됩니다.', { isSystemNotice: true });
+          }
+        });
+
+        window.addEventListener('online', function () {
+          refreshStatusBanner();
+        });
+
+        // 백그라운드 전환 시 음성 및 자동 낭독 안전 일시 중단
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) {
+            stopSpeech(false);
+          }
+        });
+
+        // 음성 목록 비동기 로드 대응
+        if ('speechSynthesis' in window) {
+          loadKoreanVoice();
+          if (typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
+            window.speechSynthesis.onvoiceschanged = loadKoreanVoice;
+          }
+        }
+      }
+
+      /* =========================================================
+         앱 초기화
+         ========================================================= */
+      function init() {
+        loadSavedSettings();
+        loadHistory();
+        bindEvents();
+
+        // 후면 카메라 시작 (첫 접속 시 실패하면 음성으로 원인 안내)
+        startCamera(true);
+
+        // 백그라운드에서 기본 COCO-SSD 모델 미리 준비 (스크립트 로드 대기 후 실행)
+        window.addEventListener('load', function () {
+          ensureCocoModel();
+        });
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
