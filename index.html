@@ -1043,6 +1043,7 @@
   <!-- 분석용 오프스크린 캔버스 -->
   <canvas id="captureCanvas" class="sr-only" aria-hidden="true"></canvas>
   <canvas id="diffCanvas" class="sr-only" width="32" height="24" aria-hidden="true"></canvas>
+  <canvas id="structureCanvas" class="sr-only" width="64" height="48" aria-hidden="true"></canvas>
 
   <script>
     (function () {
@@ -1125,9 +1126,9 @@
         'couch': { name: '소파', unit: '개' },
         'potted plant': { name: '화분', unit: '개' },
         'bed': { name: '침대', unit: '개' },
-        'dining table': { name: '식탁', unit: '개' },
+        'dining table': { name: '테이블', unit: '개' },
         'toilet': { name: '변기', unit: '개' },
-        'tv': { name: '텔레비전', unit: '대' },
+        'tv': { name: '화면', unit: '대' },
         'laptop': { name: '노트북', unit: '대' },
         'mouse': { name: '마우스', unit: '개' },
         'remote': { name: '리모컨', unit: '개' },
@@ -1188,6 +1189,7 @@
         overlayCanvas: document.getElementById('overlayCanvas'),
         captureCanvas: document.getElementById('captureCanvas'),
         diffCanvas: document.getElementById('diffCanvas'),
+        structureCanvas: document.getElementById('structureCanvas'),
 
         engineStatusDot: document.getElementById('engineStatusDot'),
         engineStatusText: document.getElementById('engineStatusText'),
@@ -1686,7 +1688,10 @@
             return window.tf.ready();
           })
           .then(function () {
-            return window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+            // 인식률이 더 높은 mobilenet_v2 우선 로드, 실패 시 경량 lite_mobilenet_v2 폴백
+            return window.cocoSsd.load({ base: 'mobilenet_v2' }).catch(function () {
+              return window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+            });
           })
           .then(function (model) {
             state.cocoModel = model;
@@ -1849,79 +1854,163 @@
       }
 
       /* =========================================================
-         1) 기본 모드 분석: COCO-SSD + 완전 오프라인 밝기/영역 폴백
+         1) 기본 모드 분석: COCO-SSD + 벽/문/평면/구조물 시각 분석
          ========================================================= */
-      function analyzeOfflinePixelFallback(canvas) {
-        var w = 32;
-        var h = 24;
-        var ctx = dom.diffCanvas.getContext('2d', { willReadFrequently: true });
+      function analyzeSceneStructure(canvas, isOfflineFallback) {
+        var w = 64;
+        var h = 48;
+        var ctx = dom.structureCanvas.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(canvas, 0, 0, w, h);
         var data = ctx.getImageData(0, 0, w, h).data;
 
+        var luma = new Float32Array(w * h);
         var zoneSum = [0, 0, 0];
         var zoneCount = [0, 0, 0];
         var totalLuma = 0;
 
         for (var y = 0; y < h; y++) {
           for (var x = 0; x < w; x++) {
-            var idx = (y * w + x) * 4;
-            var luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-            totalLuma += luma;
+            var p = y * w + x;
+            var idx = p * 4;
+            var val = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+            luma[p] = val;
+            totalLuma += val;
 
-            var zoneIdx = x < 11 ? 0 : (x > 20 ? 2 : 1);
-            zoneSum[zoneIdx] += luma;
-            zoneCount[zoneIdx]++;
+            var z = x < 21 ? 0 : (x > 42 ? 2 : 1);
+            zoneSum[z] += val;
+            zoneCount[z]++;
           }
         }
 
-        var avg = totalLuma / (w * h);
-        var leftAvg = zoneSum[0] / zoneCount[0];
-        var centerAvg = zoneSum[1] / zoneCount[1];
-        var rightAvg = zoneSum[2] / zoneCount[2];
+        var avgLuma = totalLuma / (w * h);
+        var leftLuma = zoneSum[0] / zoneCount[0];
+        var centerLuma = zoneSum[1] / zoneCount[1];
+        var rightLuma = zoneSum[2] / zoneCount[2];
 
-        var brightnessText;
+        // Sobel 엣지(윤곽선) 밀도 및 가로/세로 방향성 계산
+        var totalEdge = 0;
+        var totalGx = 0;
+        var totalGy = 0;
+        var totalPixels = 0;
+        var strongEdges = 0;
+
+        var centerEdgeSum = 0;
+        var centerPixels = 0;
+        var centerStrongEdges = 0;
+
+        for (var sy = 1; sy < h - 1; sy++) {
+          for (var sx = 1; sx < w - 1; sx++) {
+            var tl = luma[(sy - 1) * w + (sx - 1)];
+            var tc = luma[(sy - 1) * w + sx];
+            var tr = luma[(sy - 1) * w + (sx + 1)];
+            var ml = luma[sy * w + (sx - 1)];
+            var mr = luma[sy * w + (sx + 1)];
+            var bl = luma[(sy + 1) * w + (sx - 1)];
+            var bc = luma[(sy + 1) * w + sx];
+            var br = luma[(sy + 1) * w + (sx + 1)];
+
+            var gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
+            var gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
+            var absGx = Math.abs(gx);
+            var absGy = Math.abs(gy);
+            var mag = absGx + absGy;
+
+            totalEdge += mag;
+            totalGx += absGx;
+            totalGy += absGy;
+            totalPixels++;
+            if (mag > 26) strongEdges++;
+
+            if (sx >= 16 && sx <= 47 && sy >= 10 && sy <= 37) {
+              centerEdgeSum += mag;
+              centerPixels++;
+              if (mag > 26) centerStrongEdges++;
+            }
+          }
+        }
+
+        var avgEdge = totalEdge / totalPixels;
+        var centerEdge = centerEdgeSum / centerPixels;
+        var strongEdgeRatio = strongEdges / totalPixels;
+        var centerStrongRatio = centerStrongEdges / centerPixels;
+        var avgGx = totalGx / totalPixels;
+        var avgGy = totalGy / totalPixels;
+
+        var text;
         var signature;
 
-        if (avg < 42) {
-          brightnessText = '주변이 매우 어둡습니다. 조명을 켜거나 카메라가 가려졌는지 확인해 주세요.';
-          signature = 'offline:very_dark';
-        } else if (avg > 215) {
-          brightnessText = '정면이 매우 밝은 빛이나 흰 벽면으로 보입니다.';
-          signature = 'offline:very_bright';
-        } else {
-          var maxZone = Math.max(leftAvg, centerAvg, rightAvg);
-          var minZone = Math.min(leftAvg, centerAvg, rightAvg);
-          if (maxZone - minZone > 40) {
-            var brightSide = maxZone === leftAvg ? '왼쪽' : (maxZone === rightAvg ? '오른쪽' : '중앙');
-            var darkSide = minZone === leftAvg ? '왼쪽' : (minZone === rightAvg ? '오른쪽' : '중앙');
-            brightnessText = brightSide + '이 밝고 ' + darkSide + '에 어두운 물체나 그림자가 있습니다.';
-            signature = 'offline:' + brightSide + ':' + darkSide;
+        // 1) 매우 어둡거나 렌즈/전면이 가깝게 가려진 상태
+        if (avgLuma < 38 || (centerLuma < 34 && centerEdge < 12)) {
+          text = '정면이 매우 어둡습니다. 가까운 벽이나 물체에 가려져 있거나 조명이 꺼져 있을 수 있습니다.';
+          signature = 'surface:dark_blocked';
+        }
+        // 2) 화면 전체가 균일하고 엣지가 거의 없음 -> 바로 앞 벽/문/평면
+        else if (avgEdge < 14 && strongEdgeRatio < 0.09) {
+          if (centerLuma >= 165) {
+            text = '앞에 밝은 벽이나 평평한 면이 가까이 막고 있습니다.';
+            signature = 'surface:wall_bright';
+          } else if (centerLuma >= 75) {
+            text = '앞에 벽이나 문처럼 평평한 면이 가까이 막고 있습니다.';
+            signature = 'surface:wall_mid';
           } else {
-            brightnessText = '오프라인 기본 분석 중입니다. 화면 밝기는 보통이며 뚜렷한 물체 구분을 위해 인터넷 연결 시 정확도가 높아집니다.';
-            signature = 'offline:normal';
+            text = '앞에 어두운 벽이나 평평한 면이 가까이 막고 있습니다.';
+            signature = 'surface:wall_dark';
           }
+        }
+        // 3) 중앙은 평평한 벽/문인데 양옆에만 구조물이 있는 상태
+        else if (centerEdge < 12 && centerStrongRatio < 0.07) {
+          text = '정면 중앙에 벽이나 문 같은 평평한 면이 막고 있고, 양옆에 다른 구조물이 보입니다.';
+          signature = 'surface:center_wall';
+        }
+        // 4) 좌·중·우 뚜렷한 밝기 대비 (통로/창문/장애물)
+        else if (centerLuma - Math.max(leftLuma, rightLuma) > 26) {
+          text = '중앙 쪽이 밝고 양옆이 어둡습니다. 창문이나 열린 통로 방향일 수 있습니다.';
+          signature = 'surface:bright_center';
+        } else if (Math.min(leftLuma, rightLuma) - centerLuma > 26) {
+          text = '정면 중앙에 어두운 물체나 장애물이 있고 양옆이 더 밝습니다.';
+          signature = 'surface:dark_center';
+        } else if (leftLuma - rightLuma > 34) {
+          text = '왼쪽이 밝고 오른쪽에 벽이나 어두운 면이 있습니다.';
+          signature = 'surface:right_dark';
+        } else if (rightLuma - leftLuma > 34) {
+          text = '오른쪽이 밝고 왼쪽에 벽이나 어두운 면이 있습니다.';
+          signature = 'surface:left_dark';
+        }
+        // 5) 세로 / 가로 구조물 우세 (문틀·기둥·모서리 vs 선반·책상·계단)
+        else if (avgGx > avgGy * 1.32 && strongEdgeRatio >= 0.08) {
+          text = '앞쪽에 문틀이나 기둥, 벽 모서리 같은 세로 구조물이 보입니다.';
+          signature = 'surface:vertical';
+        } else if (avgGy > avgGx * 1.32 && strongEdgeRatio >= 0.08) {
+          text = '앞쪽에 책상이나 선반, 계단 같은 가로 구조물이 보입니다.';
+          signature = 'surface:horizontal';
+        }
+        // 6) 복합 구조 (COCO 80개 기본 물체 외의 실내/실외 구조)
+        else {
+          text = '앞쪽에 여러 구조물이나 물체가 보입니다. 더 정확한 설명은 설정에서 AI 상세 모드를 켜 주세요.';
+          signature = 'surface:complex';
         }
 
         return {
-          text: brightnessText,
+          text: text,
           signature: signature,
-          modeLabel: '오프라인 기본'
+          modeLabel: isOfflineFallback ? '오프라인 분석' : '기본 분석(공간)'
         };
       }
 
-      function buildCocoSentence(predictions, width) {
+      function buildCocoSentence(predictions, width, height) {
         var valid = predictions.filter(function (p) {
-          return p.score >= 0.42;
+          return p.score >= 0.28;
         });
 
         if (!valid.length) {
           return {
-            text: '정면에 뚜렷하게 인식되는 물체가 없습니다.',
-            signature: 'coco:none',
+            text: '',
+            signature: '',
             filtered: []
           };
         }
 
+        var frameArea = Math.max(1, width * height);
         var groups = {};
         valid.forEach(function (pred) {
           var centerX = (pred.bbox[0] + pred.bbox[2] / 2) / width;
@@ -1929,6 +2018,9 @@
           var info = COCO_KO_MAP[pred.class] || { name: pred.class, unit: '개' };
           var key = zone + '|' + info.name;
           var area = pred.bbox[2] * pred.bbox[3];
+          var areaRatio = area / frameArea;
+          var heightRatio = pred.bbox[3] / Math.max(1, height);
+          var isClose = areaRatio >= 0.26 || heightRatio >= 0.62;
 
           if (!groups[key]) {
             groups[key] = {
@@ -1936,12 +2028,20 @@
               name: info.name,
               unit: info.unit,
               count: 0,
-              maxArea: 0
+              maxScore: 0,
+              maxArea: 0,
+              isClose: false
             };
           }
           groups[key].count += 1;
+          if (pred.score > groups[key].maxScore) {
+            groups[key].maxScore = pred.score;
+          }
           if (area > groups[key].maxArea) {
             groups[key].maxArea = area;
+          }
+          if (isClose) {
+            groups[key].isClose = true;
           }
         });
 
@@ -1949,7 +2049,9 @@
         var list = Object.keys(groups).map(function (k) {
           return groups[k];
         }).sort(function (a, b) {
-          if (b.maxArea !== a.maxArea) return b.maxArea - a.maxArea;
+          var scoreA = a.maxArea * (0.5 + a.maxScore);
+          var scoreB = b.maxArea * (0.5 + b.maxScore);
+          if (scoreB !== scoreA) return scoreB - scoreA;
           return zoneOrder[a.zone] - zoneOrder[b.zone];
         });
 
@@ -1959,7 +2061,8 @@
         });
 
         var phrases = topItems.map(function (item) {
-          return item.zone + '에 ' + item.name + ' ' + item.count + item.unit;
+          var posText = item.isClose ? (item.zone + ' 가까이') : item.zone;
+          return posText + '에 ' + item.name + ' ' + item.count + item.unit;
         });
 
         var lastItem = topItems[topItems.length - 1];
@@ -1967,7 +2070,7 @@
         var sentence = phrases.join(', ') + endingParticle + ' 있습니다.';
 
         var signature = topItems.map(function (item) {
-          return item.zone + ':' + item.name + ':' + item.count;
+          return item.zone + ':' + (item.isClose ? 'close:' : '') + item.name + ':' + item.count;
         }).sort().join('|');
 
         return {
@@ -1981,23 +2084,16 @@
         return ensureCocoModel().then(function (model) {
           if (!model) {
             clearOverlay();
-            return analyzeOfflinePixelFallback(frame.canvas);
+            return analyzeSceneStructure(frame.canvas, true);
           }
 
-          return model.detect(frame.canvas, 8, 0.42).then(function (predictions) {
-            var result = buildCocoSentence(predictions, frame.width);
+          return model.detect(frame.canvas, 12, 0.28).then(function (predictions) {
+            var result = buildCocoSentence(predictions, frame.width, frame.height);
             drawDetectionsOverlay(result.filtered, frame.width, frame.height);
 
+            // COCO 80개 물체 외의 장면(벽, 문, 모서리, 통로, 어둠 등)은 공간·윤곽선 분석으로 설명
             if (result.filtered.length === 0) {
-              // 아무 물체도 안 잡힐 때 어두움 여부만 추가 확인
-              var fallbackCheck = analyzeOfflinePixelFallback(frame.canvas);
-              if (fallbackCheck.signature === 'offline:very_dark') {
-                return {
-                  text: '주변이 매우 어두워 물체가 잘 보이지 않습니다.',
-                  signature: 'coco:dark',
-                  modeLabel: '기본 분석'
-                };
-              }
+              return analyzeSceneStructure(frame.canvas, false);
             }
 
             return {
@@ -2008,7 +2104,7 @@
           });
         }).catch(function () {
           clearOverlay();
-          return analyzeOfflinePixelFallback(frame.canvas);
+          return analyzeSceneStructure(frame.canvas, true);
         });
       }
 
