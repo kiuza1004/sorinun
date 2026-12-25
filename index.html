@@ -1158,6 +1158,7 @@
         intervalSec: 5,
         autoEnabled: false,
         autoTimerId: null,
+        autoFirstTickTimerId: null,
         isAnalyzing: false,
         sourceType: 'camera', // 'camera' | 'image'
         cameraReady: false,
@@ -1395,16 +1396,20 @@
           state.lastSpokenText = cleanText;
         }
 
-        // 새 안내가 시작되면 이전 음성은 즉시 중단
-        stopSpeech(false);
-
         if (!('speechSynthesis' in window)) {
           return;
         }
 
-        // Android Chrome 및 iOS Safari에서 cancel 직후 speak 누락 방지용 짧은 지연
-        state.speechTimerId = setTimeout(function () {
-          state.speechTimerId = null;
+        var wasActive = Boolean(
+          state.isSpeaking ||
+          window.speechSynthesis.speaking ||
+          window.speechSynthesis.pending
+        );
+
+        // 새 안내가 시작되면 이전 음성은 즉시 중단
+        stopSpeech(false);
+
+        function doSpeakNow() {
           try {
             var utter = new SpeechSynthesisUtterance(cleanText);
             utter.lang = 'ko-KR';
@@ -1438,11 +1443,24 @@
             state.isSpeaking = true;
             updateStopPauseButtonUI();
             window.speechSynthesis.speak(utter);
+            if (window.speechSynthesis.paused) {
+              window.speechSynthesis.resume();
+            }
           } catch (e) {
             state.isSpeaking = false;
             updateStopPauseButtonUI();
           }
-        }, 45);
+        }
+
+        // 재생 중인 음성을 끊은 직후에만 짧은 지연(45ms) 적용, 아니면 동기 실행(모바일 제스처 유지)
+        if (wasActive) {
+          state.speechTimerId = setTimeout(function () {
+            state.speechTimerId = null;
+            doSpeakNow();
+          }, 45);
+        } else {
+          doSpeakNow();
+        }
       }
 
       /* =========================================================
@@ -1646,19 +1664,20 @@
         if (state.cocoModel) {
           return Promise.resolve(state.cocoModel);
         }
-        if (state.cocoFailed) {
-          return Promise.resolve(null);
-        }
         if (state.cocoLoading) {
           return state.cocoLoading;
         }
 
+        // defer 스크립트가 아직 로드 중이면 영구 실패 처리하지 않고 대기 후 재시도 가능하게 유지
         if (typeof window.cocoSsd === 'undefined' || typeof window.tf === 'undefined') {
-          state.cocoFailed = true;
-          refreshStatusBanner();
+          if (document.readyState === 'complete') {
+            state.cocoFailed = true;
+            refreshStatusBanner();
+          }
           return Promise.resolve(null);
         }
 
+        state.cocoFailed = false;
         updateEngineStatus('기본 객체 인식 모델 불러오는 중...', '');
 
         state.cocoLoading = Promise.resolve()
@@ -1740,13 +1759,41 @@
         return luma;
       }
 
-      function measureFrameDiff(lumaA, lumaB) {
-        if (!lumaA || !lumaB || lumaA.length !== lumaB.length) return 255;
-        var sum = 0;
-        for (var i = 0; i < lumaA.length; i++) {
-          sum += Math.abs(lumaA[i] - lumaB[i]);
+      function measureFrameDiffMetrics(lumaA, lumaB) {
+        if (!lumaA || !lumaB || lumaA.length !== lumaB.length) {
+          return { globalDiff: 255, maxBlockDiff: 255 };
         }
-        return sum / lumaA.length;
+        var w = 32;
+        var h = 24;
+        var totalSum = 0;
+        var blockSums = new Float32Array(12); // 4x3 블록
+        var blockCounts = new Uint16Array(12);
+
+        for (var y = 0; y < h; y++) {
+          var by = Math.min(2, Math.floor(y / 8));
+          for (var x = 0; x < w; x++) {
+            var bx = Math.min(3, Math.floor(x / 8));
+            var idx = y * w + x;
+            var d = Math.abs(lumaA[idx] - lumaB[idx]);
+            totalSum += d;
+            var bIdx = by * 4 + bx;
+            blockSums[bIdx] += d;
+            blockCounts[bIdx] += 1;
+          }
+        }
+
+        var maxBlock = 0;
+        for (var b = 0; b < 12; b++) {
+          if (blockCounts[b] > 0) {
+            var avgBlock = blockSums[b] / blockCounts[b];
+            if (avgBlock > maxBlock) maxBlock = avgBlock;
+          }
+        }
+
+        return {
+          globalDiff: totalSum / lumaA.length,
+          maxBlockDiff: maxBlock
+        };
       }
 
       /* =========================================================
@@ -2112,15 +2159,23 @@
           return;
         }
 
-        // 자동 안내일 경우 프레임 픽셀 변화 먼저 점검
+        // 자동 안내일 경우 프레임 변화 지표 계산
         var currentLuma = computeFrameLumaVector(source.element);
-        if (isAuto && state.lastAutoFrameLuma) {
-          var visualDiff = measureFrameDiff(currentLuma, state.lastAutoFrameLuma);
-          // AI 모드는 변화 임계값을 조금 더 보수적으로 두어 불필요한 호출 방지
-          var diffThreshold = state.mode === 'ai' ? 14 : 9;
-          if (visualDiff < diffThreshold) {
+        var diffMetrics = measureFrameDiffMetrics(currentLuma, state.lastAutoFrameLuma);
+        var hasVisualChange = !state.lastAutoFrameLuma ||
+          diffMetrics.globalDiff >= 6 ||
+          diffMetrics.maxBlockDiff >= 16;
+
+        if (isAuto) {
+          if (state.mode === 'ai' && !hasVisualChange) {
+            dom.autoToggleSub.textContent = '변화 없음 (' + formatTimeNow() + ' 확인)';
             return;
           }
+          if (state.sourceType === 'image' && state.lastAutoFrameLuma && !hasVisualChange) {
+            dom.autoToggleSub.textContent = '정지 이미지 · 변화 대기 중';
+            return;
+          }
+          dom.autoToggleSub.textContent = state.intervalSec + '초 간격 · 장면 확인 중...';
         }
 
         state.isAnalyzing = true;
@@ -2170,10 +2225,14 @@
 
           if (!result || !result.text) return;
 
-          // 자동 안내일 때: 이전 안내와 의미적 결과(물체/위치 구성)가 동일하면 중복 낭독 생략
+          // 자동 안내일 때: 최초 안내가 아니고 이전 결과와 동일하면 중복 낭독 생략 (상태 문구는 갱신)
           if (isAuto && !result.isError) {
+            var isFirstAuto = !state.lastAutoSignature;
+            var isSameSignature = Boolean(result.signature && result.signature === state.lastAutoSignature);
             state.lastAutoFrameLuma = currentLuma;
-            if (result.signature && result.signature === state.lastAutoSignature) {
+
+            if (!isFirstAuto && isSameSignature) {
+              dom.autoToggleSub.textContent = '변화 없음 (' + formatTimeNow() + ' 확인)';
               return;
             }
           }
@@ -2184,6 +2243,9 @@
             state.lastDescription = result.text;
             addHistory(result.text, result.modeLabel);
             vibrate([40, 50, 40]);
+            if (isAuto && state.autoEnabled) {
+              dom.autoToggleSub.textContent = '변화 감지 · 안내됨 (' + formatTimeNow() + ')';
+            }
           } else {
             vibrate([120, 60, 120]);
           }
@@ -2209,6 +2271,10 @@
           clearInterval(state.autoTimerId);
           state.autoTimerId = null;
         }
+        if (state.autoFirstTickTimerId) {
+          clearTimeout(state.autoFirstTickTimerId);
+          state.autoFirstTickTimerId = null;
+        }
         state.autoEnabled = false;
         updateAutoUI();
         if (!silent) {
@@ -2216,22 +2282,53 @@
         }
       }
 
-      function startAutoGuide() {
+      function scheduleAutoInterval() {
         if (state.autoTimerId) {
           clearInterval(state.autoTimerId);
         }
-        state.autoEnabled = true;
-        state.lastAutoFrameLuma = null;
-        state.lastAutoSignature = '';
-        updateAutoUI();
-
-        speak('자동 안내를 켰습니다. ' + state.intervalSec + '초 간격으로 장면이 바뀔 때만 알려 드립니다.', { isSystemNotice: true });
-
         state.autoTimerId = setInterval(function () {
           if (!document.hidden && state.autoEnabled) {
             analyzeCurrentScene({ isAuto: true });
           }
         }, state.intervalSec * 1000);
+      }
+
+      function startAutoGuide() {
+        unlockSpeech();
+
+        if (!getActiveVisualSource()) {
+          var needSrcMsg = '카메라가 연결되지 않아 자동 안내를 시작할 수 없습니다. 카메라를 허용하거나 이미지를 업로드해 주세요.';
+          vibrate([120, 60, 120]);
+          setCaption(needSrcMsg, '안내');
+          speak(needSrcMsg, { isSystemNotice: true });
+          return;
+        }
+
+        if (state.autoTimerId) {
+          clearInterval(state.autoTimerId);
+        }
+        if (state.autoFirstTickTimerId) {
+          clearTimeout(state.autoFirstTickTimerId);
+        }
+
+        state.autoEnabled = true;
+        state.lastAutoFrameLuma = null;
+        state.lastAutoSignature = '';
+        updateAutoUI();
+
+        speak('자동 안내 시작. ' + state.intervalSec + '초 간격으로 안내합니다.', { isSystemNotice: true });
+
+        // 켠 직후 1.8초 뒤 첫 장면을 1회 안내하고, 그 시점부터 설정된 간격(3/5/10초)으로 주기 실행
+        state.autoFirstTickTimerId = setTimeout(function () {
+          state.autoFirstTickTimerId = null;
+          if (!state.autoEnabled) return;
+          if (!document.hidden) {
+            analyzeCurrentScene({ isAuto: true });
+          }
+          if (!state.autoTimerId) {
+            scheduleAutoInterval();
+          }
+        }, 1800);
       }
 
       function updateAutoUI() {
@@ -2417,6 +2514,10 @@
          이벤트 리스너 바인딩
          ========================================================= */
       function bindEvents() {
+        // 모바일 브라우저 첫 터치 시 음성 합성 잠금 해제
+        document.addEventListener('pointerdown', unlockSpeech, { once: true, passive: true });
+        document.addEventListener('touchstart', unlockSpeech, { once: true, passive: true });
+
         // 중앙 초대형 탭 영역 -> 즉시 장면 분석
         dom.btnTapAnalyze.addEventListener('click', function () {
           unlockSpeech();
@@ -2425,6 +2526,7 @@
 
         // 자동 안내 토글
         dom.btnAutoToggle.addEventListener('click', function () {
+          unlockSpeech();
           vibrate(40);
           if (state.autoEnabled) {
             stopAutoGuide(false);
@@ -2435,6 +2537,7 @@
 
         // 자동 안내 간격 (3초 -> 5초 -> 10초)
         dom.btnIntervalCycle.addEventListener('click', function () {
+          unlockSpeech();
           vibrate(30);
           var idx = INTERVAL_OPTIONS.indexOf(state.intervalSec);
           state.intervalSec = INTERVAL_OPTIONS[(idx + 1) % INTERVAL_OPTIONS.length];
@@ -2442,12 +2545,7 @@
           updateAutoUI();
 
           if (state.autoEnabled) {
-            clearInterval(state.autoTimerId);
-            state.autoTimerId = setInterval(function () {
-              if (!document.hidden && state.autoEnabled) {
-                analyzeCurrentScene({ isAuto: true });
-              }
-            }, state.intervalSec * 1000);
+            scheduleAutoInterval();
           }
           speak('자동 안내 간격을 ' + state.intervalSec + '초로 변경했습니다.', { isSystemNotice: true });
         });
@@ -2688,10 +2786,14 @@
         // 후면 카메라 시작 (첫 접속 시 실패하면 음성으로 원인 안내)
         startCamera(true);
 
-        // 백그라운드에서 기본 COCO-SSD 모델 미리 준비 (스크립트 로드 대기 후 실행)
-        window.addEventListener('load', function () {
+        // 백그라운드에서 기본 COCO-SSD 모델 미리 준비 (이미 load 완료된 경우 즉시 실행)
+        if (document.readyState === 'complete') {
           ensureCocoModel();
-        });
+        } else {
+          window.addEventListener('load', function () {
+            ensureCocoModel();
+          });
+        }
       }
 
       init();
